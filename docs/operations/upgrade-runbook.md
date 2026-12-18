@@ -31,10 +31,15 @@ If none of these apply, just run `localmail init-db`. It's fine.
 | `0006_search_indexes` | Minutes to hours, depending on row count | Adds `messages.fts_v2` (`tsvector` stored generated column) and two GIN indexes. Two sources of lock: (1) `ADD COLUMN ... GENERATED ALWAYS AS ... STORED` rewrites the whole heap under `ACCESS EXCLUSIVE`; (2) `CREATE INDEX ... USING GIN` (no `CONCURRENTLY`) holds `ShareLock` for the build. |
 | `0015_messages_body_lang` | Seconds to a minute | Adds `messages.body_lang` (nullable, no default — metadata-only, no rewrite) plus a partial btree index. Small. |
 | `0018_messages_date_received_internaldate` | Seconds to minutes | Adds `messages.internal_date` (nullable, no default — no rewrite) plus the `messages_recent_idx` btree expression index. Build time scales with row count but is much cheaper than the GIN builds. |
+| `0035_messages_body_lang_attempted_at` | Seconds | Adds `messages.body_lang_attempted_at` (nullable, no default — metadata-only) and rebuilds the language-detection claim index under a new name. A few seconds of write lock on a ~127k-row archive. |
+| `0037_messages_attachment_names_idx` / `0038_messages_attachment_names_strict_idx` | Seconds | GIN expression index over the attachment file names (`messages.attachments`, a small column). 0038 drops 0037's index and builds the strict one. Writes block during the build; computing the expression over a 132k-message archive took 0.2 s, the GIN build adds to that. |
+| `0039_drop_messages_headers_gin` | Brief, but queues | Drops an unused GIN index — nothing is scanned. The `ACCESS EXCLUSIVE` lock is granted only once every open transaction on `messages` ends (a sync batch, a worker claim), and every query queues behind it meanwhile; `init-db` sets no `lock_timeout`. Stop the daemon first, or expect a short stall and some `QueryCanceled` retries in its log. |
 
 Only `0006_search_indexes` is dangerous at scale. Estimators for the
 others can be added in a follow-up if any operator reports needing
-them.
+them. For every migration after 0006, stopping the daemon (and `serve`,
+if it supervises the daemon) before `init-db` is the simple way to avoid
+lock waits against live sync traffic.
 
 ## Pre-flight: `localmail estimate-upgrade`
 

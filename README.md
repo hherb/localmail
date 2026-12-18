@@ -21,9 +21,10 @@ Postgres and the attachment tree without touching IMAP.
   `<attachments.root>/blobs/<aa>/<bb>/<full-sha256-hex>` — identical bytes are
   written exactly once across the whole archive regardless of how many emails
   or accounts reference them. Each message's `attachments` JSONB column
-  records `[{"filename": "<original-name-from-this-email>", "sha256": "<hex>"}, …]`,
-  preserving the *per-email* filename so files can be restored with the names
-  they had when received.
+  records `[{"filename": "<original-name-from-this-email>", "sha256": "<hex>"}, …]`
+  (inline parts also carry `"content_id"`, which HTML bodies reference via
+  `cid:`), preserving the *per-email* filename so files can be restored with
+  the names they had when received.
 - Secrets (IMAP passwords, OAuth refresh tokens) live in the OS keyring by
   default — macOS Keychain on darwin, Secret Service (gnome-keyring / KWallet)
   on Linux — or in a 0600 file for headless hosts. See
@@ -34,9 +35,14 @@ Postgres and the attachment tree without touching IMAP.
 
 ## Quickstart
 
+Requires Python ≥ 3.12 (the repo's `.python-version` selects 3.13), PostgreSQL
+with the `pgvector` extension, and [uv](https://docs.astral.sh/uv/).
+
 ```bash
-# 1. Install dependencies
-uv sync
+# 1. Install dependencies. Always pass both extras: uv installs only what each
+#    sync names and *uninstalls* the rest, so a bare `uv sync` later removes
+#    docling (attachment extraction/OCR) and the MCP server.
+uv sync --extra extraction --extra mcp
 
 # 2. Configure
 mkdir -p ~/.config/localmail
@@ -159,17 +165,19 @@ what you want *is* the state of the install.
 | --- | --- |
 | `localmail init-db` | Apply pending schema migrations, then seed `[[accounts]]` from `config.toml` into the database. Idempotent; the DB is authoritative, so existing rows are never overwritten (a drifted TOML value logs a warning and is ignored). |
 | `localmail list-accounts` | Show accounts in the database and whether a secret is stored. |
-| `localmail add-account NAME` | Prompt for an IMAP password and store it in the configured secret store. Resolves `NAME` against the DB; if absent but declared in `config.toml`, the DB row is created from that block first. |
+| `localmail add-account NAME [--password TEXT]` | Prompt for an IMAP password (or take `--password`) and store it in the configured secret store. Resolves `NAME` against the DB; if absent but declared in `config.toml`, the DB row is created from that block first. Refuses `oauth2` accounts (use `oauth-login`) and `archive` accounts. |
 | `localmail oauth-login NAME` | Run the Gmail OAuth desktop consent flow. Stores the refresh token in the configured secret store. Resolves `NAME` against the DB (seeding from `config.toml` if absent). |
 | `localmail remove-account NAME [--delete-row] [--force]` | Clear stored secrets for an account. `--delete-row` also removes the DB account row (`--force` cascades when messages reference it). |
 | `localmail enable-account NAME` / `localmail disable-account NAME` | Resume or pause syncing for an account by flipping `sync_enabled` in the DB. A paused account spawns no daemon threads; a one-shot `localmail sync --account NAME` still runs it. Archive accounts are rejected; re-running on an account already in the target state is a no-op. |
 | `localmail sync [--account NAME] [--limit-per-folder K] [--no-ssl]` | One-shot incremental sync over the syncable database accounts (live + `sync_enabled`). `--account NAME` syncs one account even if it is paused (`sync_enabled = false`); archive accounts are rejected. |
-| `localmail run [--log-level …] [--no-ssl]` | Foreground daemon: per-account IDLE thread on INBOX + periodic poll thread for other folders. **Hot-reloads accounts** — add/remove/pause/resume an account or rotate its credentials and the running daemon converges within `[daemon] reload_seconds` (default 30 s), no restart needed. SIGTERM/SIGINT shut down cleanly. If Postgres is briefly unreachable at launch, startup retries with bounded exponential backoff (`[daemon] startup_backoff_initial_s`→`startup_backoff_max_s`, default 1→60 s) rather than crashing; the daemon's Postgres connections — its fresh connects (startup account read, command drain, reconcile, heartbeat clear) and every connection in the pool its workers sync and heartbeat through — are bounded on every phase so no network fault stalls a worker, startup or hot-reload for the OS TCP default: the TCP connect by `[daemon] db_connect_timeout_s` (default 10 s), server-side query execution by `[daemon] db_statement_timeout_s` (default 30 s, `0` disables — catches a slow/stuck query; a sync statement that times out waiting on the other sync thread aborts that pass, which retries, rather than recording the message as failed), and a post-connect black-hole (packets dropped *after* connect) by `[daemon] db_tcp_user_timeout_ms` (default 30000 ms, `0` = OS default; libpq `tcp_user_timeout`, Linux-effective, ignored on platforms without `TCP_USER_TIMEOUT`). The workers' **IMAP** calls are bounded the same way by `[daemon] imap_timeout_s` (default 60 s) — without it a network black-hole blocks a worker forever, pinning its pool connection and leaving it deaf to the stop signal. It is a *per-recv* bound, so a slow but progressing download is safe; raise it if an account gets stuck reconnecting, since a server-side stall with nothing on the wire (a Gmail `SEARCH` over a very large `\All` folder) is indistinguishable from a black-hole. IDLE waits use their own bound and are unaffected. The daemon records per-thread liveness heartbeats in the `daemon_heartbeats` table — covering each account's IDLE + poll threads plus the embed/extract/reconcile process workers — and a heartbeat is considered stale after `[daemon] heartbeat_stale_seconds` (default 120 s); the admin daemon-status endpoint (2B.4) exposes this liveness state. The running daemon also drains a `daemon_commands` queue at the top of each reconcile tick — `reload-now` (converge immediately instead of waiting out `reload_seconds`), `restart-account` (tear down + respawn one account's threads, e.g. for a wedged connection), and `drain-stop` (graceful shutdown) — and `LISTEN`s for an enqueue `NOTIFY` so a queued command wakes the loop at once rather than on the next poll (disable the listener with `[daemon] command_listen_enabled = false`; its poll interval is `[daemon] command_listen_poll_seconds`, default 5 s). Enqueue these commands via the `localmail daemon` CLI subgroup or the admin HTTP routes (2B.4). If a worker ever stalls (its heartbeat goes stale while the daemon stays up), `kill -USR1 <daemon pid>` writes every thread's stack to stderr — the journal under systemd, the plist's `StandardErrorPath` under launchd (`daemon.err.log` in the install guide), the daemon panel's recent log under `serve` (a 200-line buffer, so a large dump may be cut short) — without stopping the daemon; capture it before restarting. The handler is installed once the daemon has started its workers; before that (e.g. while startup waits for Postgres) SIGUSR1 terminates it. Any `options=` in `[database] dsn` (or `PGOPTIONS`) is kept on these connections, ahead of the daemon's own `statement_timeout`. |
+| `localmail run [--log-level …] [--no-ssl]` | Foreground daemon: per-account IDLE thread on INBOX + periodic poll thread for other folders. IDLE is renewed every `[daemon] idle_renew_seconds` (default 600) and the other folders are polled every `[daemon] poll_seconds` (default 300); a per-account `poll_seconds` in a TOML `[[accounts]]` block is not honoured. Every IMAP socket carries TCP keepalive, so a network path that silently drops idle flows does not reset IDLE. **Hot-reloads accounts** — add/remove/pause/resume an account or rotate its credentials and the running daemon converges within `[daemon] reload_seconds` (default 30 s), no restart needed. SIGTERM/SIGINT shut down cleanly. If Postgres is briefly unreachable at launch, startup retries with bounded exponential backoff (`[daemon] startup_backoff_initial_s`→`startup_backoff_max_s`, default 1→60 s) rather than crashing; the daemon's Postgres connections — its fresh connects (startup account read, command drain, reconcile, heartbeat clear) and every connection in the pool its workers sync and heartbeat through — are bounded on every phase so no network fault stalls a worker, startup or hot-reload for the OS TCP default: the TCP connect by `[daemon] db_connect_timeout_s` (default 10 s), server-side query execution by `[daemon] db_statement_timeout_s` (default 30 s, `0` disables — catches a slow/stuck query; a sync statement that times out waiting on the other sync thread aborts that pass, which retries, rather than recording the message as failed), and a post-connect black-hole (packets dropped *after* connect) by `[daemon] db_tcp_user_timeout_ms` (default 30000 ms, `0` = OS default; libpq `tcp_user_timeout`, Linux-effective, ignored on platforms without `TCP_USER_TIMEOUT`). The workers' **IMAP** calls are bounded the same way by `[daemon] imap_timeout_s` (default 60 s) — without it a network black-hole blocks a worker forever, pinning its pool connection and leaving it deaf to the stop signal. It is a *per-recv* bound, so a slow but progressing download is safe; raise it if an account gets stuck reconnecting, since a server-side stall with nothing on the wire (a Gmail `SEARCH` over a very large `\All` folder) is indistinguishable from a black-hole. IDLE waits use their own bound and are unaffected. The daemon records per-thread liveness heartbeats in the `daemon_heartbeats` table — covering each account's IDLE + poll threads plus the embed/extract/reconcile process workers — and a heartbeat is considered stale after `[daemon] heartbeat_stale_seconds` (default 120 s); the admin daemon-status endpoint (2B.4) exposes this liveness state. The running daemon also drains a `daemon_commands` queue at the top of each reconcile tick — `reload-now` (converge immediately instead of waiting out `reload_seconds`), `restart-account` (tear down + respawn one account's threads, e.g. for a wedged connection), and `drain-stop` (graceful shutdown) — and `LISTEN`s for an enqueue `NOTIFY` so a queued command wakes the loop at once rather than on the next poll (disable the listener with `[daemon] command_listen_enabled = false`; its poll interval is `[daemon] command_listen_poll_seconds`, default 5 s). Enqueue these commands via the `localmail daemon` CLI subgroup or the admin HTTP routes (2B.4). If a worker ever stalls (its heartbeat goes stale while the daemon stays up), `kill -USR1 <daemon pid>` writes every thread's stack to stderr — the journal under systemd, the plist's `StandardErrorPath` under launchd (`daemon.err.log` in the install guide), the daemon panel's recent log under `serve` (a 200-line buffer, so a large dump may be cut short) — without stopping the daemon; capture it before restarting. The handler is installed once the daemon has started its workers; before that (e.g. while startup waits for Postgres) SIGUSR1 terminates it. Any `options=` in `[database] dsn` (or `PGOPTIONS`) is kept on these connections, ahead of the daemon's own `statement_timeout`. |
 | `localmail list-failed [--account NAME] [--limit K]` | Show messages that sync skipped due to errors. |
 | `localmail retry-failed [--account NAME]` | Re-attempt every failed message. Successful retries move from `failed_messages` to `messages`. |
 | `localmail list-failed-fetches [--account NAME] [--limit K]` | Show messages whose body the server never handed over (sync gave up on them). |
 | `localmail retry-failed-fetches [--account NAME] [--forget] [--older-than-days N] [--dry-run]` | Rewind the affected folders so the next sync re-fetches them; `--forget` drops the records instead. Records clear when the message arrives, so the command is safely re-runnable. |
-| `localmail migrate-secrets` | Copy every account's secrets from the OS keyring into the file backend, for headless hosts. `--dry-run` previews. See [Headless secret storage](#headless-secret-storage). |
+| `localmail backfill-internal-date [--account NAME] [--refetch] [--no-ssl]` | Fill `messages.internal_date` from the server's IMAP `INTERNALDATE` (body-free FETCHes). Without `--refetch` only NULL rows are filled; with it every row is re-read and overwritten, which repairs dates stored before #415 (see [Browse & search pagination](#browse--search-pagination)). Covers the live DB accounts; paused accounts only when named with `--account`. Exits 1 when a mailbox could not be read. |
+| `localmail import PATH --account NAME --kind mbox\|maildir` | Import an mbox file or maildir directory into an existing `archive` account, synchronously. See [Importing archive mail](#importing-archive-mail). |
+| `localmail migrate-secrets [--dry-run]` | Copy every account's secrets from the OS keyring into the file backend, for headless hosts. `--dry-run` previews. See [Headless secret storage](#headless-secret-storage). |
 | `localmail sweep-blob-temps [--dry-run] [--max-age-seconds S]` | Delete attachment temp files a hard kill stranded in the blob tree. |
 
 ### Daemon control (2B.4 / 2B.5)
@@ -249,14 +257,17 @@ messages was rejected into `failed_messages` — not because anything was wrong
 with them, and with no way to retry successfully.
 
 1. **Create an archive account** at `/admin/accounts` (auth method: `archive`,
-   no IMAP host required), or via the CLI:
-   `localmail add-account NAME` (with `auth_method = "archive"` in `config.toml`).
+   no IMAP host required), or with `POST /v1/admin/accounts`. There is no CLI
+   path: `config.toml` `[[accounts]]` blocks accept only `password` and
+   `oauth2`, and `localmail add-account` refuses an archive account (it has no
+   secret to store).
 
-2. **Allow the source directory** in `config.toml`:
+2. **Allow the source directory** in `config.toml` (needed for imports started
+   from the panel or the JSON API):
 
    ```toml
    [imports]
-   roots = ["/path/to/archives"]   # empty = imports disabled
+   roots = ["/path/to/archives"]   # empty = panel/API imports disabled
    ```
 
 3. **Start an import** from the `/admin/imports` panel (select the archive
@@ -268,8 +279,10 @@ with them, and with no way to retry successfully.
    uv run localmail import /path/to/archives/maildir/    --account myarchive --kind maildir
    ```
 
-   The path must resolve under one of the configured `roots`; imports are
-   rejected otherwise. The received date from each source message (mbox `From_`
+   A panel or API import's path must resolve under one of the configured
+   `roots`; it is rejected otherwise. `localmail import` does not consult
+   `roots` (you are already in a shell on the host) and takes any existing
+   path; it prints the final counts and exits 1 when the job ends `failed`. The received date from each source message (mbox `From_`
    envelope line or maildir file mtime) is stored as `messages.internal_date`.
    Progress and status are visible in the `/admin/imports` panel; a job idle
    longer than `[imports].stale_seconds` (default 60) is shown in red. Progress
@@ -292,24 +305,29 @@ with them, and with no way to retry successfully.
 
 | Command | Purpose |
 | --- | --- |
-| `localmail embed-backfill` | Drain the message-chunk embedding queue in the foreground; exit when empty. Also drains the language-detection queue after embeddings finish. |
+| `localmail embed-backfill [--no-progress]` | Drain the message-chunk embedding queue in the foreground; exit when empty. Also drains the language-detection queue after embeddings finish. |
 | `localmail extract-backfill [--no-progress]` | Drain the attachment-extraction queue (Phase 2): extract text from PDFs, DOCX, etc. |
 | `localmail lang-backfill [--no-progress] [--retry-declined] [--relabel [--yes]]` | Populate `messages.body_lang` for every message with NULL body_lang. Required once after first install so the `lang:` search token returns rows. `--retry-declined` first re-opens rows a stricter detector policy turned away; `--relabel` discards **every** existing label and re-detects the archive (prompts unless `--yes`). |
-| `localmail search "QUERY" [--format text\|json]` | Hybrid lexical + vector search over the local archive (see [Search](#search) below). |
+| `localmail search QUERY… [--account NAME]… [--folder NAME]… [--after YYYY-MM-DD] [--before YYYY-MM-DD] [--from S] [--to S] [--subject S] [--has-attachment] [--label L] [--page-size N] [--candidates-per-arm N] [--rerank-pool N] [--no-rerank] [--smart] [--no-cache] [--format text\|json] [--verbose]` | Hybrid lexical + vector search over the local archive (see [Search](#search) below). There is no sort flag: the CLI always uses the default ordering (relevance when the query has words to rank, otherwise newest first). |
 | `localmail search-status [--format text\|json]` | Report chunk/extraction backlog, language-detection progress, and failure counts. |
-| `localmail list-failed-embeddings` | Show recent `failed_embeddings` rows. |
-| `localmail retry-failed-embeddings` | Clear `failed_embeddings` so the embed worker re-picks them up. |
-| `localmail list-failed-extractions` | Show recent `failed_extractions` rows. |
-| `localmail retry-failed-extractions` | Clear `failed_extractions` + `transient_extractions` so the extract worker re-picks them up. |
+| `localmail estimate-upgrade [--format text\|json]` | Pre-flight size and duration estimate for the lock-heavy migrations; run before `init-db` on a large archive (see the upgrade note below). |
+| `localmail list-failed-embeddings [--limit K] [--format text\|json]` | Show recent `failed_embeddings` rows. |
+| `localmail retry-failed-embeddings [--chunk-table message_chunks\|attachment_chunks]` | Clear `failed_embeddings` so the embed worker re-picks them up. |
+| `localmail list-failed-extractions [--limit K] [--format text\|json]` | Show recent `failed_extractions` rows. |
+| `localmail retry-failed-extractions [--sha256 HEX]` | Clear `failed_extractions` + `transient_extractions` (one blob with `--sha256`, else all) so the extract worker re-picks them up. |
 
 ### GUI server (HTTPS API)
 
 | Command | Purpose |
 | --- | --- |
 | `localmail serve [--bind 127.0.0.1] [--port 8443] [--tls-cert PATH] [--tls-key PATH] [--no-tls]` | Run the HTTPS API server. TLS is mandatory unless `--bind 127.0.0.1 --no-tls`. |
-| `localmail add-api-user USERNAME [--password TEXT \| --password-stdin]` | Create an API user (argon2id-hashed password). New users have **no account grants** — they see no mail until `grant-account` is run. |
+| `localmail add-api-user USERNAME [--password TEXT \| --password-stdin] [--admin]` | Create an API user (argon2id-hashed password; `--admin` sets `is_admin` for the admin UI). New users have **no account grants** — they see no mail until `grant-account` is run. |
 | `localmail list-api-users [--with-grants]` | List configured API users. `--with-grants` shows each user's account grants. |
 | `localmail remove-api-user USERNAME` | Delete an API user and all its tokens. |
+| `localmail add-api-key NAME [--grant ACCOUNT]…` | Mint a never-expiring API key for a machine consumer; the key is printed once, on stdout. See [Giving another process access](#giving-another-process-access-api-keys). |
+| `localmail list-api-keys` | List API keys, their granted accounts, and when each was last used. |
+| `localmail revoke-api-key NAME` | Revoke the key but keep its principal and grants, so `add-api-key NAME` re-keys it. |
+| `localmail remove-api-key NAME` | Delete the key's principal, its key and its grants. |
 | `localmail grant-account USERNAME ACCOUNT_NAME` | Grant `USERNAME` read access to `ACCOUNT_NAME` (per-user account ACL). Idempotent. |
 | `localmail revoke-account USERNAME ACCOUNT_NAME` | Revoke `USERNAME`'s access to `ACCOUNT_NAME`. |
 | `localmail rotate-tls --cert PATH --key PATH [--hostname H] [--force]` | Generate (or regenerate) a self-signed TLS cert + key. |
@@ -772,6 +790,38 @@ uv run localmail serve \
 `--bind 0.0.0.0` requires TLS (refused otherwise). `--no-tls` is only
 honoured on `127.0.0.1` for local dev.
 
+The read surface, all bearer-authenticated except `version` and `health`, and
+all scoped to the caller's account grants:
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/auth/login`, `/refresh`, `/logout`, `/change-password`; `GET /v1/auth/whoami` | Session tokens. An API key is refused by `refresh` and `logout`. |
+| `GET /v1/accounts`, `GET /v1/accounts/{id}/folders` | Granted accounts and their folders. |
+| `GET /v1/messages` | Keyset date-ordered browse (see below). |
+| `GET /v1/messages/{id}?headers=compact\|full\|list` | One message. |
+| `GET /v1/messages/{id}/raw` | The stored RFC822 bytes (`message/rfc822`). |
+| `GET /v1/messages/{id}/attachments/{index}[/text]` | An attachment by position, or its extracted text (`api_minor` ≥ 2). |
+| `GET /v1/attachments/{sha256}[/text]` | An attachment by hash (`Range`, `ETag`, always a download), or its extracted text. |
+| `POST /v1/search` | Hybrid search (see below). |
+| `GET /v1/changes`, `POST /v1/changes/ack` | Live tail and server-side polling cursors (see below). |
+| `GET /v1/capabilities`, `GET /v1/version`, `GET /v1/health` | Feature flags, versions, liveness + DB check. |
+
+Admin-only JSON routes live under `/v1/admin/` (`accounts`, `users`,
+`api-keys`, `imports`, `daemon`) and the server-rendered admin UI under
+`/admin/`; an API key never reaches either.
+
+`api_minor` on `GET /v1/version` is the feature signal for additions that an
+older server would silently ignore or misread:
+
+| `api_minor` | Added |
+| --- | --- |
+| 1 | `GET /v1/messages/{id}?headers=list` |
+| 2 | `GET /v1/messages/{id}/attachments/{index}[/text]`; `offset`/`limit` paging on both text routes |
+| 3 | `fields` and `snippet_chars` on `POST /v1/search` (HTTP only; the MCP tool takes neither) |
+| 4 | Web-search syntax in the search query: `OR`, `"phrase"`, `-word` |
+| 5 | Attachment file names match the query; `attachment_filename` and `attachments` in `fields`; paging past a pool grow no longer repeats page 1 |
+| 6 | `filters.attachment_name` (DSL `attachment_name:`) and the `date_local` hit field |
+
 ### Giving another process access (API keys)
 
 An API key lets a bot, a cron job, or an AI agent read the archive without a
@@ -1192,7 +1242,7 @@ skipped; repair one with `--account NAME`.
   request.
 
 An unknown or empty `fields`, a `fields` list of more than 48 entries
-(duplicates count; there are 14 hit fields), or an out-of-range or
+(duplicates count; there are 15 hit fields), or an out-of-range or
 non-integer `snippet_chars`, is a 400 problem+json. That holds for a caller granted no
 accounts too. Omit both for today's response, unchanged.
 
@@ -1214,7 +1264,8 @@ Enable it with the optional extra plus a config flag (both required; default
 off):
 
 ```bash
-uv sync --extra mcp           # pulls mcp>=1.13.0
+uv sync --extra extraction --extra mcp   # pulls mcp>=1.30.0; name both extras,
+                                         # or uv uninstalls the one you leave out
 ```
 
 ```toml
@@ -1268,8 +1319,13 @@ Five read-only tools:
 
 - `search` — hybrid lexical + vector search; page forward with `next_cursor`.
   Ranked by relevance, with equally relevant messages ordered newest first;
-  `sort="date"` orders strictly by date instead.
-- `get_message` — one message's headers, body, and attachment list.
+  `sort="date"` orders strictly by date instead. Filters are flat parameters
+  (`account_ids`, `folder_ids`, `date_from`, `date_to`, `from_addr`, `to`,
+  `subject`, `attachment_name`, `has_attachment`, `lang`), plus `smart`; it
+  takes no `fields` or `snippet_chars`.
+- `get_message` — one message's headers, body, and attachment list;
+  `headers` is `compact` (default), `full` or `list` as on
+  `GET /v1/messages/{id}`.
 - `get_attachment` — an attachment's extracted **text** or metadata (never raw
   bytes; download those from `GET /v1/attachments/{sha256}`).
 - `list_messages` — keyset date-ordered browse, newest first.
@@ -1326,10 +1382,17 @@ npm run tauri build        # produces a platform-specific release bundle
 ## Development
 
 ```bash
-uv sync
-uv run pytest                # full suite (~2970 tests); skipped if no Postgres
+uv sync --extra extraction --extra mcp
+uv run pytest                # full suite (3000+ tests); DB tests skipped if no Postgres
 uv run localmail --help
 ```
+
+Two uv pitfalls: every `uv sync` must name both extras (uv prunes what a sync
+does not name, silently removing docling, rapidocr and the MCP server), and
+`uv sync --dry-run` is **not** read-only on uv 0.11 — it can replace the
+environment. `uv lock --dry-run` is read-only. If `VIRTUAL_ENV` points at some
+other venv, `unset VIRTUAL_ENV` before `uv run`. CI tests both Python 3.12 and
+3.13, passing `--python` explicitly because `.python-version` otherwise wins.
 
 `tests/conftest.py` auto-skips DB-dependent tests if no Postgres is reachable
 at `LOCALMAIL_TEST_DSN` (defaults to
@@ -1422,7 +1485,8 @@ subsystem. Once initial backfill completes, you can search the local archive
 from the CLI, from Python, or via the GUI / HTTPS API.
 
 - **Phase 1** — message-body hybrid search (RRF fuse of three retrieval arms,
-  followed by a cross-encoder rerank).
+  optionally followed by a cross-encoder rerank, off by default — see
+  `reranker_enabled` under [Tuning](#tuning)).
 - **Phase 2** — attachment-text search: PDFs, DOCX, etc. are decoded by
   `docling` (install the `extraction` extra), chunked, embedded, and joined
   into the same fused result list.
@@ -1516,8 +1580,9 @@ query's wins; `account:` and `folder:` are combined with `--account` and
 
 An excluded word is excluded on every ordering, `--smart` synonyms included;
 it is matched against the message's subject, body, addresses and (since
-`api_minor` 5) attachment file names, not the attachments' extracted text. Required words and phrases are exact on `--sort date`; the
-default relevance ordering also returns semantic neighbours that lack them.
+`api_minor` 5) attachment file names, not the attachments' extracted text. Required words and phrases are exact on `sort=date` (HTTP and
+MCP; the CLI has no sort flag); the default relevance ordering also returns
+semantic neighbours that lack them.
 A query of only exclusions (`-anthropic`) has nothing to rank, so it is
 answered date-ordered. The syntax is announced by `api_minor >= 4` on
 `GET /v1/version`; an older server reads `OR` and quotes as plain words and
@@ -1534,6 +1599,8 @@ message alone, never its file names.
 
 DSL operators: `from:`, `to:`, `subject:`, `label:`, `account:`, `folder:`,
 `account_id:N`, `folder_id:N`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
+`attachment_name:` (a case-insensitive substring of any attachment's file
+name),
 `lang:XX` (ISO 639-1 code; matches the `messages.body_lang` column populated
 per-message by `lingua-language-detector`), `has:attachment` and
 `has:no-attachment` (any other `has:` value is refused — a 400 over HTTP and

@@ -86,18 +86,29 @@
   --from git+https://github.com/hherb/localmail \
   localmail</code></pre>
 
-        <p>To include the optional attachment-extraction dependencies (Docling,
-        for higher-fidelity PDF parsing) install the <code>extraction</code>
-        extra:</p>
+        <p>Two optional extras add features most people want. Name them in
+        the package spec when you install:</p>
+        <ul>
+          <li><code>extraction</code> &mdash; Docling, for higher-fidelity PDF
+            parsing and OCR of scanned PDFs.</li>
+          <li><code>mcp</code> &mdash; the MCP server that lets
+            <a href="../agents/index.html">AI agents</a> read your archive.</li>
+        </ul>
         <pre><code>uv tool install \
   --python 3.12 \
-  --from git+https://github.com/hherb/localmail \
-  --with 'localmail[extraction]' \
-  localmail</code></pre>
+  'localmail[extraction,mcp] @ git+https://github.com/hherb/localmail'</code></pre>
 
         <p>Verify the binary is on your <code>PATH</code>:</p>
         <pre><code>localmail --version
 localmail --help</code></pre>
+        <p><code>localmail --version</code> is the install check. It reads no
+        config and touches no database, so it works before anything else is
+        set up, and prints one line such as
+        <code>localmail, version 0.3.0</code>. If the install is broken (the
+        version can't be read, or a dependency is missing) it still prints
+        that line, and adds an explanation on stderr naming the command that
+        repairs it. <strong>Any text on stderr means something is
+        wrong</strong>; the exit status stays 0 either way.</p>
 
         <div class="callout">
           <span class="label">Updating later</span>
@@ -137,10 +148,12 @@ root = "~/localmail"</code></pre>
         <p>This is the first command that actually touches the database.
         It is idempotent — re-running it never harms anything.</p>
         <pre><code>localmail init-db</code></pre>
-        <p>You should see one line per migration applied
-        (<code>0001_init.sql</code> &hellip;
-        <code>0017_messages_body_lang_pending_index.sql</code> at the time
-        of writing) and a final <code>OK</code>.</p>
+        <p>You should see one <code>applied …</code> line per migration
+        (<code>applied 0001_init</code> &hellip;
+        <code>applied 0039_drop_messages_headers_gin</code> at the time of
+        writing), then a <code>seeded accounts: inserted=… skipped=…
+        drifted=…</code> line. A second run prints <code>schema already up to
+        date</code> instead.</p>
 
         <div class="callout warn">
           <span class="label">If init-db fails</span>
@@ -155,7 +168,7 @@ root = "~/localmail"</code></pre>
       <li>
         <h3>Confirm everything is wired up.</h3>
         <pre><code>localmail list-accounts</code></pre>
-        <p>You should get an empty list with no error. That's expected — you
+        <p>You should get <code>no accounts</code> and no error. That's expected — you
         haven't added any accounts yet. Connecting to Postgres is the only
         thing this command tries to do, so a clean run here means the DSN,
         schema, and CLI all line up correctly.</p>
@@ -183,8 +196,9 @@ root = "~/localmail"</code></pre>
       </tr>
       <tr>
         <td>OS keyring (Keychain / Secret Service)</td>
-        <td>Where passwords and OAuth refresh tokens will be stored — not
-          in any file.</td>
+        <td>Where passwords and OAuth refresh tokens will be stored by
+          default. A headless server uses a private file instead &mdash; see
+          <a href="#headless">below</a>.</td>
       </tr>
       <tr>
         <td>Postgres database <code>localmail</code></td>
@@ -192,16 +206,50 @@ root = "~/localmail"</code></pre>
       </tr>
     </table>
 
+    <h2 id="headless">Headless servers: store secrets in a file</h2>
+    <p>By default passwords and Gmail refresh tokens go into the OS keyring,
+    which your desktop login unlocks. On a machine with nobody logged in &mdash;
+    for example a server where the daemon runs as a lingering systemd
+    <em>user</em> service started at boot &mdash; the login keyring stays
+    locked, every read fails, and the daemon keeps restarting. That isn't a
+    misconfiguration you can fix; it's how a login keyring works. Tell
+    localmail to use a private file instead:</p>
+    <pre><code>[secrets]
+backend = "file"
+# file_path = "~/.config/localmail/secrets.json"   # the default</code></pre>
+    <p>The file is written with mode <code>0600</code>. If its permissions
+    ever let group or other users read it, localmail refuses to use it and
+    tells you the <code>chmod</code> to run; a world-writable parent directory
+    is refused the same way.</p>
+    <p>Already stored secrets in the keyring? Unlock it one last time (log in
+    at the desktop, or over a session where the keyring is open) and copy them
+    across, so you don't have to redo the Gmail consent flow on a machine
+    with no browser:</p>
+    <pre><code>localmail migrate-secrets --dry-run   # show what would be copied
+localmail migrate-secrets             # copy keyring → file
+# then set backend = "file" and restart the daemon</code></pre>
+    <p>Nothing is deleted from the keyring, so you can switch back by setting
+    <code>backend = "keyring"</code> again.</p>
+
     <h2>Alternative: install from a checkout</h2>
     <p>If you want to hack on localmail or track a specific branch, clone the
     repository and use <code>uv sync</code> instead:</p>
     <pre><code>git clone https://github.com/hherb/localmail
 cd localmail
-uv sync                       # installs deps into .venv
-uv run localmail --help       # invoke through uv run
+uv sync --extra extraction --extra mcp   # installs deps into .venv
+uv run localmail --version               # invoke through uv run
 uv run localmail init-db</code></pre>
     <p>Every command in this manual still works — just prefix it with
     <code>uv run</code>.</p>
+
+    <div class="callout warn">
+      <span class="label">Always name the extras</span>
+      <p><code>uv sync</code> installs only what you ask for and
+      <em>removes</em> everything else. A plain <code>uv sync</code> (with no
+      <code>--extra</code> flags) uninstalls Docling and the MCP server, which
+      quietly switches off scanned-PDF extraction and agent access. Repeat
+      <code>--extra extraction --extra mcp</code> every time you sync.</p>
+    </div>
 
     <div class="page-nav">
       <a class="prev" href="postgres.html">

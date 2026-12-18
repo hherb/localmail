@@ -202,28 +202,60 @@ npm run tauri build
         <h3>Browse and search.</h3>
         <p>The header shows the accounts you've been granted access to.
         The search bar talks to the same hybrid retriever the
-        <code>localmail search</code> CLI uses, with the same DSL —
-        operators, dates, languages, attachments.</p>
+        <code>localmail search</code> CLI uses, with the same
+        <a href="../cli-use/index.html">query syntax</a> — operators,
+        <code>OR</code>, <code>"phrases"</code>, <code>-exclusions</code>,
+        dates, languages, attachments.</p>
       </li>
     </ol>
 
     <h2>What the app can do today</h2>
     <ul>
       <li>List accounts and folders.</li>
-      <li>List, read, and full-text search messages.</li>
-      <li>Inspect headers, decoded body (plain and HTML), and the
-        <code>messages.attachments</code> JSONB metadata.</li>
-      <li>Download attachments by SHA-256.</li>
+      <li>List, read, and full-text search messages. Sort results by
+        <strong>Relevance</strong> or <strong>Date</strong> (newest first);
+        refine with the <strong>Filters</strong> panel (from, to, subject,
+        date range, language, has attachment), shown as removable chips.
+        When a search has no words to rank (only filters), Relevance is
+        greyed out with a note saying why.</li>
+      <li>Read a message as HTML, plain text, or the raw source, and unfold
+        the full headers. Remote images are blocked by default.</li>
+      <li>Preview and download attachments.</li>
       <li>Tail recent changes via the <code>/v1/changes</code> stream.</li>
+      <li>Settings: results per page, a default language filter, list
+        density, relative or absolute dates, remote-image policy, change
+        your password, re-trust the server certificate, or switch
+        server.</li>
+    </ul>
+
+    <h2>Admin mode</h2>
+    <p>If your user is an admin (<code>localmail grant-admin USERNAME</code>),
+    the main window shows an <strong>Admin</strong> button. It opens a panel
+    with these tabs:</p>
+    <ul>
+      <li><strong>Accounts</strong> &mdash; list, create, edit and delete
+        accounts (password, Gmail OAuth2, or archive), pause / resume
+        syncing, store a password, and test the connection. An account's
+        auth method can't be changed after creation; recreate the account
+        instead. Connecting a Gmail account still uses the
+        <a href="../admin/index.html">web admin UI</a> or
+        <code>localmail oauth-login</code>.</li>
+      <li><strong>Daemon</strong> &mdash; process state, each worker's
+        heartbeat (red when stale), and recent log lines, refreshed every two
+        seconds. <strong>Start / Stop / Restart</strong> are disabled when
+        the daemon is run by systemd or launchd; <strong>Reload now</strong>
+        and per-account restart-sync always work.</li>
+      <li><strong>Users</strong> and <strong>Imports</strong> &mdash; not yet
+        implemented in the app; use the
+        <a href="../admin/index.html">web admin UI</a>.</li>
     </ul>
 
     <h2>What the app does not do</h2>
     <ul>
       <li>Send mail. localmail is read-only with respect to upstream.</li>
       <li>Delete or modify messages on the IMAP server.</li>
-      <li>Manage accounts or users — that's the job of the
-        <a href="../admin/index.html">admin web UI</a> and the CLI. The desktop
-        app is a read-only mail client.</li>
+      <li>Manage users, API keys, or imports — that's the job of the
+        <a href="../admin/index.html">admin web UI</a> and the CLI.</li>
     </ul>
 
     <h2>Connecting from another machine</h2>

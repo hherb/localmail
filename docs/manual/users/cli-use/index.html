@@ -49,6 +49,15 @@
       list.</p>
     </header>
 
+    <div class="callout">
+      <span class="label">Global options go first</span>
+      <p><code>--config PATH</code> (use a different config file) goes
+      <em>before</em> the command: <code>localmail --config PATH sync</code>,
+      not <code>localmail sync --config PATH</code>. <code>localmail
+      --version</code> prints the installed version and is the quickest way to
+      check an install.</p>
+    </div>
+
     <h2>Accounts &amp; credentials</h2>
     <p>Accounts are stored in the <strong>database</strong> — it is the single
     source of truth. <code>localmail init-db</code> seeds any
@@ -61,7 +70,7 @@
       <tr>
         <td><code>localmail list-accounts</code></td>
         <td>Show every account in the database and whether a credential
-          (password or OAuth refresh token) is in the keyring.</td>
+          (password or OAuth refresh token) is stored.</td>
       </tr>
       <tr>
         <td><code>localmail add-account NAME</code></td>
@@ -76,14 +85,21 @@
       <tr>
         <td><code>localmail enable-account NAME</code><br>
             <code>localmail disable-account NAME</code></td>
-        <td>Resume / pause syncing for an account without deleting it. Takes
-          effect on the next daemon reload.</td>
+        <td>Resume / pause syncing for an account without deleting it. The
+          running daemon picks it up within <code>[daemon]
+          reload_seconds</code> (default 30 s).</td>
       </tr>
       <tr>
         <td><code>localmail remove-account NAME</code></td>
-        <td>Drop the stored credentials from the keyring (the DB row is kept).
+        <td>Drop the stored credentials (the DB row is kept).
           Add <code>--delete-row</code> to remove the account, and
           <code>--force</code> to cascade when it still holds messages.</td>
+      </tr>
+      <tr>
+        <td><code>localmail migrate-secrets [--dry-run]</code></td>
+        <td>Copy every account's secrets from the OS keyring into the
+          secrets file, for headless hosts. See
+          <a href="../setup/install.html#headless">Headless servers</a>.</td>
       </tr>
     </table>
 
@@ -143,15 +159,20 @@ localmail sync --account horst-gmail --limit-per-folder 10
       <li>
         <h3>Compute embeddings.</h3>
         <pre><code>localmail embed-backfill</code></pre>
-        <p>Drains the embedding queue. First run downloads ~250 MB of
-        model weights to <code>~/.cache/fastembed/</code>.</p>
+        <p>Drains the embedding queue, then the language-detection queue.
+        First run downloads ~250 MB of model weights to
+        <code>~/.cache/fastembed/</code>.</p>
       </li>
 
       <li>
         <h3>Check status.</h3>
         <pre><code>localmail search-status</code></pre>
-        <p>Reports message/chunk/extraction counts and how many rows still
-        have <code>body_lang</code> pending.</p>
+        <p>Reports message/chunk/extraction counts, how many attachments are
+        still waiting for text extraction, and how many messages still need
+        language detection. A steady non-zero <code>body_lang_declined</code>
+        or <code>blobs_no_text</code> is normal (bodies too short to classify,
+        images with no text); <code>blobs_gave_up</code> is the one to act on,
+        with <code>localmail retry-failed-extractions</code>.</p>
       </li>
     </ol>
 
@@ -160,33 +181,82 @@ localmail sync --account horst-gmail --limit-per-folder 10
 localmail search "invoice has:attachment after:2025-01-01 from:anna"
 localmail search "Heizung" --format json | jq
 localmail search "minutes lang:en before:2025-06-01"
+localmail search '"payment overdue" -newsletter'
+localmail search "invoice OR bill" --has-attachment --account work-fastmail
 localmail search "that invoice grandma sent last spring" --smart</code></pre>
 
-    <p>The optional <code>--smart</code> flag runs your query through a local
-    LLM first — rewriting it for better recall and pulling natural-language
-    dates / senders into proper filters. It's entirely local and degrades
-    gracefully if the model isn't running. See
-    <a href="../agents/index.html#smarter-queries">Smarter search</a>.</p>
+    <p>The optional <code>--smart</code> flag runs your query through an LLM
+    first — rewriting it for better recall and pulling natural-language
+    dates / senders into proper filters. By default the LLM is a local Ollama
+    model, and the feature must be switched on in <code>config.toml</code>.
+    See <a href="../agents/index.html#smarter-queries">Smarter search</a>.</p>
 
-    <h3>Search DSL operators</h3>
+    <h3>Free text</h3>
+    <p>Every word you type is required. The free text also understands
+    web-search syntax:</p>
+    <table>
+      <tr><th>You type</th><th>It finds</th></tr>
+      <tr><td><code>invoice OR bill</code></td><td>Either word
+        (<code>or</code> in lower case counts too, so <code>cats or dogs</code>
+        means either).</td></tr>
+      <tr><td><code>"payment overdue"</code></td><td>The exact
+        phrase.</td></tr>
+      <tr><td><code>invoice -newsletter</code></td><td>Messages with
+        <em>invoice</em> but without <em>newsletter</em>. A dash on its own
+        (<code>Order confirmation - Qantas</code>) is just punctuation.</td></tr>
+    </table>
+    <p>Only double quotes (<code>"</code>) group words. A single quote is
+    ordinary text, so <code>O'Brien</code> and <code>don't</code> are
+    searched as written.</p>
+    <p>Words match the subject, body, addresses, and <strong>attachment file
+    names</strong> &mdash; <code>230712</code> or <code>Fee Proposal</code>
+    finds a message carrying <code>2312 Herb Fee Proposal 230712.pdf</code>.
+    Text extracted from inside attachments is searched too.</p>
+
+    <h3>Search operators</h3>
     <table>
       <tr><th>Operator</th><th>Example</th><th>Notes</th></tr>
-      <tr><td><code>from:</code></td>      <td><code>from:anna@example.com</code></td>     <td>Substring match on the sender header.</td></tr>
-      <tr><td><code>to:</code></td>        <td><code>to:team@example.com</code></td>       <td>Substring match on the recipient header.</td></tr>
-      <tr><td><code>subject:</code></td>   <td><code>subject:invoice</code></td>           <td>Token match on Subject.</td></tr>
-      <tr><td><code>label:</code></td>     <td><code>label:Receipts</code></td>            <td>Gmail label / IMAP folder display name.</td></tr>
-      <tr><td><code>account:</code></td>   <td><code>account:horst-gmail</code></td>       <td>By <code>config.toml</code> account name.</td></tr>
-      <tr><td><code>folder:</code></td>    <td><code>folder:INBOX</code></td>              <td>By folder name.</td></tr>
-      <tr><td><code>account_id:</code></td><td><code>account_id:1</code></td>              <td>By DB id (faster).</td></tr>
+      <tr><td><code>from:</code></td>      <td><code>from:anna@example.com</code></td>     <td>Text contained in the sender's address or display name (case-insensitive).</td></tr>
+      <tr><td><code>to:</code></td>        <td><code>to:team@example.com</code></td>       <td>Text contained in any recipient address.</td></tr>
+      <tr><td><code>subject:</code></td>   <td><code>subject:invoice</code></td>           <td>Text contained in the Subject.</td></tr>
+      <tr><td><code>attachment_name:</code></td><td><code>attachment_name:.xlsx</code></td><td>Text contained in any attachment's file name.</td></tr>
+      <tr><td><code>label:</code></td>     <td><code>label:Receipts</code></td>            <td>Gmail label / IMAP folder name (case-insensitive).</td></tr>
+      <tr><td><code>account:</code></td>   <td><code>account:horst-gmail</code></td>       <td>By account name.</td></tr>
+      <tr><td><code>folder:</code></td>    <td><code>folder:INBOX</code></td>              <td>By exact folder name. Quote names with spaces: <code>folder:"Sent Items"</code>.</td></tr>
+      <tr><td><code>account_id:</code></td><td><code>account_id:1</code></td>              <td>By DB id.</td></tr>
       <tr><td><code>folder_id:</code></td> <td><code>folder_id:42</code></td>              <td>By DB id.</td></tr>
-      <tr><td><code>after:</code></td>     <td><code>after:2025-01-01</code></td>          <td>YYYY-MM-DD, inclusive.</td></tr>
+      <tr><td><code>after:</code></td>     <td><code>after:2025-01-01</code></td>          <td>YYYY-MM-DD, inclusive. Uses the sender's <code>Date:</code> header.</td></tr>
       <tr><td><code>before:</code></td>    <td><code>before:2025-06-01</code></td>         <td>YYYY-MM-DD, exclusive.</td></tr>
-      <tr><td><code>lang:</code></td>      <td><code>lang:en</code></td>                   <td>ISO 639-1. Repeatable; <code>lang:en lang:de</code> matches either.</td></tr>
-      <tr><td><code>has:attachment</code></td><td><code>has:attachment</code></td>         <td>Restrict to messages with attachments.</td></tr>
+      <tr><td><code>lang:</code></td>      <td><code>lang:en</code></td>                   <td>ISO 639-1. Repeatable; <code>lang:en lang:de</code> matches either. Needs language detection to have run.</td></tr>
+      <tr><td><code>has:attachment</code></td><td><code>has:attachment</code></td>         <td>Only messages with attachments.</td></tr>
+      <tr><td><code>has:no-attachment</code></td><td><code>has:no-attachment</code></td>   <td>Only messages without attachments. Any other <code>has:</code> value is an error.</td></tr>
     </table>
 
     <p>Operators stack with free-text query terms. Anything not matching an
-    operator is fed to the hybrid retriever.</p>
+    operator is fed to the hybrid retriever. A query made only of operators
+    (<code>from:anna has:attachment</code>) lists the matching mail newest
+    first. A malformed operator value (<code>after:last-week</code>,
+    <code>has:pdf</code>) is refused with a usage error rather than silently
+    ignored.</p>
+
+    <p>The same filters are available as flags: <code>--from</code>,
+    <code>--to</code>, <code>--subject</code>, <code>--after</code>,
+    <code>--before</code>, <code>--has-attachment</code>,
+    <code>--label</code>, <code>--account</code> and <code>--folder</code>
+    (the last two repeatable). If the query text and a flag set the same
+    single-valued filter, the query text wins.</p>
+
+    <div class="callout">
+      <span class="label">Relevance or date order</span>
+      <p>The CLI ranks results by relevance (equally relevant messages come
+      newest first). The <a href="../desktop-app/index.html">desktop app</a>
+      can also sort strictly by date, newest first, and the HTTPS API and the
+      <a href="../agents/index.html">MCP</a> <code>search</code> tool can sort
+      by date in either direction (<code>sort_order="asc"</code> for oldest
+      first). In date order the required words and phrases are matched
+      exactly; relevance order also returns closely related messages that lack
+      them.</p>
+    </div>
 
     <h2>Failure recovery</h2>
     <p>localmail wraps every per-message and per-attachment operation in a
@@ -209,6 +279,44 @@ localmail retry-failed-embeddings</code></pre>
     where it belongs. Permanent failures bump <code>retry_count</code>
     and stay listed.</p>
 
+    <h3>Messages the server wouldn't hand over</h3>
+    <p>Occasionally a server reports a message but never returns its body.
+    Sync keeps retrying for <code>[daemon] max_body_fetch_hold_s</code>
+    (default 30 minutes), then gives up and moves on &mdash; but keeps a record,
+    because that message is genuinely missing from your archive:</p>
+    <pre><code>localmail list-failed-fetches               # what sync gave up on
+localmail retry-failed-fetches --dry-run    # how far each folder would be rewound
+localmail retry-failed-fetches              # rewind and fetch again
+localmail retry-failed-fetches --forget     # accept the loss, drop the records</code></pre>
+    <p>A record clears by itself once the message arrives, so retrying is
+    safe to repeat. Records are never expired automatically.</p>
+
+    <h3>Housekeeping</h3>
+    <table>
+      <tr><th>Command</th><th>What it does</th></tr>
+      <tr>
+        <td><code>localmail sweep-blob-temps [--dry-run]</code></td>
+        <td>Delete half-written attachment temp files left behind by a hard
+          kill or power loss. Only files older than
+          <code>[attachments] temp_max_age_s</code> (default 24 h) are
+          touched. The daemon also does this at startup.</td>
+      </tr>
+      <tr>
+        <td><code>localmail backfill-internal-date [--account NAME]
+          [--refetch]</code></td>
+        <td>Re-read each message's arrival date (IMAP INTERNALDATE) from the
+          server. Without <code>--refetch</code> it fills in only missing
+          dates; with it, every date is overwritten, which repairs arrival
+          dates that older versions stored hours off. Restart the daemon on
+          the new version first. Safe to re-run.</td>
+      </tr>
+      <tr>
+        <td><code>localmail estimate-upgrade</code></td>
+        <td>Before upgrading a large existing archive, estimate how long the
+          slow schema migrations will lock the database.</td>
+      </tr>
+    </table>
+
     <h2>Status &amp; health</h2>
     <pre><code>localmail search-status                # row counts + backlog
 localmail search-status --format json  # for monitoring scripts</code></pre>
@@ -228,6 +336,35 @@ localmail add-api-user admin --admin         # bootstrap an admin-UI user
 localmail serve --bind 127.0.0.1 --port 8443 \
                 --tls-cert ~/.config/localmail/tls.crt \
                 --tls-key  ~/.config/localmail/tls.key</code></pre>
+    <p>Users, keys, and access:</p>
+    <table>
+      <tr><th>Command</th><th>What it does</th></tr>
+      <tr><td><code>localmail add-api-user NAME [--admin]</code><br>
+          <code>localmail remove-api-user NAME</code><br>
+          <code>localmail list-api-users [--with-grants]</code></td>
+        <td>Manage people who sign in with a password (desktop app, API,
+          admin UI). A new user can read <strong>no</strong> accounts until
+          granted.</td></tr>
+      <tr><td><code>localmail grant-account USER ACCOUNT</code><br>
+          <code>localmail revoke-account USER ACCOUNT</code></td>
+        <td>Give or take away read access to one account.</td></tr>
+      <tr><td><code>localmail grant-admin USER</code><br>
+          <code>localmail revoke-admin USER</code></td>
+        <td>Toggle access to the admin web UI.</td></tr>
+      <tr><td><code>localmail revoke-admin-sessions USER</code></td>
+        <td>Cut off every credential that user currently holds (browser
+          sessions, API and MCP tokens, OAuth tokens). Logging in again
+          afterwards works normally.</td></tr>
+      <tr><td><code>localmail add-api-key NAME --grant ACCOUNT …</code></td>
+        <td>Create an API key for a program (a script, a bot, an AI agent).
+          The key is printed once, to stdout, and cannot be recovered.</td></tr>
+      <tr><td><code>localmail list-api-keys</code><br>
+          <code>localmail revoke-api-key NAME</code><br>
+          <code>localmail remove-api-key NAME</code></td>
+        <td>List keys; kill a key but keep the bot and its grants (re-run
+          <code>add-api-key NAME</code> to issue a new one); or delete the
+          bot entirely.</td></tr>
+    </table>
     <p>See the <a href="../desktop-app/index.html">Desktop app page</a> for the
     end-to-end client flow, and the
     <a href="../admin/index.html">Admin web UI page</a> for managing accounts,

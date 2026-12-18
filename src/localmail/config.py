@@ -128,8 +128,10 @@ class DaemonConfig(BaseModel):
     # How often the running daemon re-reads the account set and reconciles
     # its per-account threads (seconds). Hot-reload latency upper bound.
     reload_seconds: int = 30
-    # Per-thread join timeout on teardown / shutdown (seconds). Reused by the
-    # 2B.4 supervisor's stop() (SIGTERM -> wait -> SIGKILL).
+    # Shutdown budget (seconds): run_forever winds down ALL worker threads
+    # within this one wall-clock deadline (shutdown_budget.wind_down_threads,
+    # #221 A); the 2B.4 supervisor's stop() waits this plus a margin before
+    # SIGKILL. Removing a single account (_teardown_account) uses it per account.
     shutdown_grace_seconds: float = 30.0
     # 2B.2 heartbeats: a worker's heartbeat is "stale" when
     # now() - last_heartbeat_at exceeds this. Both the IDLE thread and the poll

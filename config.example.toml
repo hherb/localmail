@@ -1,8 +1,10 @@
 # Copy to ~/.config/localmail/config.toml (or set LOCALMAIL_CONFIG env var to point elsewhere).
 #
 # Secrets (passwords, OAuth refresh tokens) are NOT stored here.
-# They live in the OS keyring under service "localmail", username "<account.name>"
-# (and "<account.name>:refresh" for OAuth2 refresh tokens).
+# They live in the secret store chosen by [secrets] backend below — the OS keyring
+# (default) or a 0600 JSON file — keyed by service "localmail", username
+# "<account.name>" (and "<account.name>:refresh" for OAuth2 refresh tokens).
+# That is why account names may not contain ':'.
 
 [database]
 dsn = "postgresql://localmail:local%40%40mail@localhost:5532/localmail"
@@ -46,7 +48,9 @@ backend = "keyring"
 idle_renew_seconds = 600    # re-issue IDLE well inside the 29-minute RFC 2177 limit
 poll_seconds       = 300    # poll non-INBOX folders every 5 minutes
 reload_seconds     = 30     # re-read accounts + reconcile threads this often (hot-reload)
-shutdown_grace_seconds = 30 # per-thread join timeout on teardown / shutdown
+shutdown_grace_seconds = 30 # one wall-clock budget for winding down ALL worker
+                            # threads on stop; the serve supervisor SIGKILLs the
+                            # child only after this plus a small margin
 # pool_max_size    = 12     # uncomment to override auto-computed pool cap
                             # (defaults to 2*N_accounts + workers + 2 + floor)
 # startup_backoff_initial_s = 1.0   # wait-for-Postgres backoff at daemon launch
@@ -106,11 +110,17 @@ imap_timeout_s = 60.0
 # max_body_fetch_hold_s = 1800.0
 
 [serve]
-# Admin UI signing keys. Required when admin UI is in use.
+# Admin UI signing keys. Required when admin UI is in use (each >= 32 chars).
+# state_signing_key is also required by [mcp] authorization_server_enabled.
 # Generate each with: python -c "import secrets; print(secrets.token_urlsafe(32))"
 # session_signing_key = "..."
 # state_signing_key   = "..."
 # oauth_callback_url  = "https://localmail.example.com/admin/oauth/callback"
+# cookie_secure = true             # set false only for 127.0.0.1 dev with --no-tls
+# pool_min_size = 1                # serve's own Postgres pool
+# pool_max_size = 4
+# changes_safe_horizon_s = 5       # /v1/changes ignores rows newer than this
+# max_subscriptions_per_user = 32  # cap on /v1/changes?subscription= names per user
 
 # Daemon supervision (2B.4). When true (default) `localmail serve` owns
 # `localmail run` as a child process and binds a Unix control socket the
@@ -216,7 +226,8 @@ terminal_write_backoff_s = 10
 # --- search -------------------------------------------------------------------
 
 # All search tunables have sane defaults; this block is just for opt-ins.
-# [search]
+# These keys belong in the [search] table above: move them there rather than
+# uncommenting a second [search] header (TOML refuses a repeated table).
 # Cross-encoder reranking is OFF by default. It is CPU-bound and the
 # /v1/search cursor's grow_pool path doubles the pool on each page advance
 # past the cache (50 → 100 → 200 → 400 → 800), which overruns request
@@ -231,6 +242,12 @@ terminal_write_backoff_s = 10
 # different exception type always reports at once. Set 0 while debugging a
 # backend to see every failure.
 # embed_worker_failure_report_interval_s = 300
+
+# Snippet window width (characters) for search hits, and the largest width a
+# POST /v1/search caller may request with `snippet_chars`. Both must be >= 1,
+# and snippet_max_chars should be >= snippet_width_chars.
+# snippet_width_chars = 200
+# snippet_max_chars = 1000
 
 # `--smart` query rewrites are memoised in a bounded per-process LRU+TTL cache
 # keyed on (today, free_text), so repeated identical smart queries skip a fresh
@@ -258,12 +275,13 @@ terminal_write_backoff_s = 10
 
 # Mount the MCP (Model Context Protocol) server at /mcp inside `localmail serve`,
 # exposing the archive's read surface to AI agents over Streamable HTTP. Off by
-# default; opt in here AND install the optional extra (uv sync --extra mcp).
-# Auth reuses api_tokens (Authorization: Bearer <token> from /v1/auth/login);
-# every tool is scoped to the user's per-account grants. See docs/mcp-usage.md.
+# default; opt in here AND install the optional extra
+# (uv sync --extra extraction --extra mcp — a sync without an extra uninstalls it).
+# Auth reuses api_tokens: Authorization: Bearer <token>, from /v1/auth/login or a
+# never-expiring `localmail add-api-key NAME --grant ACCOUNT`; every tool is scoped
+# to the principal's per-account grants. See docs/mcp-usage.md.
 # [mcp]
 # enabled = false              # mount the MCP server at /mcp inside `localmail serve`
-#                              # (requires the optional extra: uv sync --extra mcp)
 # issuer_url = "https://your-host:8443"          # advertised in RFC 9728 metadata
 # resource_server_url = "https://your-host:8443" # public origin (NO /mcp suffix;
 #                              # appended internally). Set to the externally
@@ -271,10 +289,26 @@ terminal_write_backoff_s = 10
 #                              # /.well-known/oauth-protected-resource/mcp and the
 #                              # 401 WWW-Authenticate challenge agree.
 # authorization_servers = ["https://your-host:8443"]   # required PRM field;
-#                              # defaults to [issuer_url] when unset. Point at a
-#                              # real external authorization server only if one
-#                              # mints tokens this server accepts — localmail
-#                              # itself is not an OAuth authorization server.
+#                              # defaults to [issuer_url] when unset, or to
+#                              # <resource_server_url>/mcp when the built-in
+#                              # authorization server below is on. Set it only to
+#                              # point at an external authorization server whose
+#                              # tokens this server accepts.
+# resource_indicators = ["https://your-host:8443/mcp"]  # RFC 8707 accepted token
+#                              # audiences; default [<resource_server_url>/mcp].
+#                              # Enforced on both the OAuth and the plain-bearer path.
+#
+# Built-in OAuth 2.1 authorization server, so spec-strict MCP clients onboard via
+# browser login + consent. Requires [serve] state_signing_key.
+# authorization_server_enabled = false
+# oauth_require_resource_indicator = false  # true: refuse /authorize without `resource`
+# oauth_access_token_ttl_s = 3600           # 1 hour
+# oauth_refresh_token_ttl_s = 2592000       # 30 days, sliding on each refresh
+# oauth_authorization_code_ttl_s = 60
+# oauth_consent_state_ttl_s = 300
+# oauth_registration_max = 20               # dynamic client registrations per IP ...
+# oauth_registration_window_s = 3600        # ... per this window
+# oauth_client_unused_retention_s = 86400   # prune registered clients idle this long
 # NOTE: when fronting localmail externally, set issuer_url (and, if you don't
 # override authorization_servers, it follows issuer_url) to the same external
 # origin as resource_server_url — otherwise the metadata advertises a localhost

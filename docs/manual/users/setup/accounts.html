@@ -80,7 +80,9 @@
     <code>init-db</code>.</p>
 
     <p>Each <code>[[accounts]]</code> block needs a <code>name</code> (your
-    handle for it everywhere on the CLI, and the keyring identifier) and an
+    handle for it everywhere on the CLI, and the keyring identifier &mdash;
+    unique, at most 128 characters, no <code>:</code>, and fixed once the
+    account is created) and an
     <code>auth_method</code> — either <code>"password"</code> (anything with an
     app password or plain IMAP password) or <code>"oauth2"</code> (currently
     Gmail only):</p>
@@ -101,15 +103,18 @@ auth_method = "password"             # or "oauth2"
     each other. You can pause an account at any time with
     <code>localmail disable-account NAME</code> (and resume with
     <code>enable-account</code>) — it stays in the database but is skipped by
-    the daemon and one-shot sync.</p>
+    the daemon and by a plain <code>localmail sync</code>
+    (<code>localmail sync --account NAME</code> still syncs it on
+    request).</p>
 
     <div class="callout tip">
       <span class="label">A third auth method: <code>archive</code></span>
       <p>Accounts with <code>auth_method = "archive"</code> have no IMAP host and
       are never synced — they're holding places for
       <a href="../imports/index.html">imported mbox / Maildir mail</a>. You
-      can't declare one in a TOML block; create it in the admin UI (or it's
-      created for you by the import flow).</p>
+      can't declare one in a TOML block, and an import doesn't create one for
+      you: create it first in the admin web UI (or the desktop app's admin
+      mode).</p>
     </div>
 
     <div class="callout">
@@ -198,7 +203,8 @@ folder_deny_flags = ["\\Trash", "\\Junk", "\\All"]</code></pre>
         <h3>Run the consent flow.</h3>
         <pre><code>localmail oauth-login horst-gmail</code></pre>
         <p>A browser opens, you grant access, and the refresh token is
-        written to your keyring. From now on localmail mints short-lived
+        written to your secret store (the keyring, or the secrets file on a
+        <a href="install.html#headless">headless host</a>). From now on localmail mints short-lived
         access tokens automatically — no further interaction needed unless
         you revoke access at
         <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>

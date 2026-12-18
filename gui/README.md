@@ -4,11 +4,11 @@ Desktop client for the [localmail](../) archive. Tauri 2 + Svelte 5 + TypeScript
 
 ## Prereqs
 
-- Node.js 20+ and npm
-- Rust 1.80+ (`rustup install stable`)
+- Node.js 20.19+ or 22.12+ and npm (Vite 8's floor; CI uses Node 22)
+- Rust 1.80+ (`rustup install stable`; `Cargo.toml` declares `rust-version = "1.80"`)
 - Platform webview deps:
   - **macOS**: nothing — webview ships with the system
-  - **Linux**: `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+  - **Linux**: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev` (the set `gui-ci` installs)
   - **Windows**: WebView2 (preinstalled on Windows 11)
 
 ## Develop
@@ -22,10 +22,71 @@ npm run tauri dev  # opens a window with hot-reload
 ## Test
 
 ```bash
-npm test                        # vitest (frontend unit tests)
-cd src-tauri && cargo test      # Rust unit tests
-npm run check                   # svelte-check (type checks .svelte and .ts)
+npm ci                                          # exact lockfile install (what CI does)
+npm run check                                   # svelte-check (type checks .svelte and .ts)
+npm test                                        # vitest run (frontend unit tests)
+cd src-tauri && cargo test --locked             # Rust unit tests
+cd src-tauri && cargo clippy --all-targets -- -D warnings   # lint, test modules included
 ```
+
+CI (`.github/workflows/gui-ci.yml`, on changes under `gui/`) runs `npm run
+check` + `npm test` on Ubuntu, and `cargo test --locked` + `cargo clippy
+--locked -- -D warnings` on Ubuntu and macOS. **CI's clippy has no
+`--all-targets`**, so `#[cfg(test)]` modules are never linted there: run the
+`--all-targets` form above yourself when touching Rust tests.
+
+Every frontend test mocks the Tauri `invoke` layer and the server, so a field
+dropped from a Rust wire struct is invisible to vitest; the Python suite's
+`tests/test_serve_search_request_keys.py` cross-checks the search request
+structs in `src-tauri` and `src/lib/api/search.ts` against the server.
+
+## Features (current state)
+
+- **Connect → Login → Main view.** Connect probes the server and pins its TLS
+  certificate (SHA-256, trust-on-first-use); Login exchanges a username and
+  password for a bearer token. A hard `VersionGate` modal blocks the app if the
+  server's `api_major` differs from the client's.
+- **Main view.** Account/folder tree (server-side narrowing), a resizable
+  message list with keyset paging, and a reading pane with HTML (sandboxed
+  `srcdoc` iframe, remote images blocked until allowed), plain-text and Raw
+  (on-demand raw bytes with a charset selector) views, lazily loaded full
+  headers, and an attachment strip with Download plus image/PDF preview.
+- **Search.** Free text with the server's syntax (`OR`, `"phrase"`, `-word`)
+  and DSL operators (`from:`, `to:`, `subject:`, `after:`, `before:`,
+  `has:attachment`, `lang:`), filter chips, a Filters popover, and a sort
+  selector that renders the ordering the server actually ran (`sort_applied`)
+  and disables Relevance, with a visible reason, when the query has nothing to
+  rank (`rankable`). A paging request states no sort; an expired cursor (409)
+  re-runs the query transparently; any other 400 on a paging request stops
+  the scroll. Snippets are rendered as plain text (there is no `{@html}` sink
+  anywhere in `gui/src`; the Python suite enforces that).
+- **Settings** (About, Display, Search, Server tabs): build/server versions and
+  build hash, density/date format/default image policy, results per page,
+  default search language (shown as a `Language: xx (default)` chip) and a
+  debug toggle, change password, re-trust certificate, change server, log out.
+- **Admin mode** (an Admin button for users with `is_admin`). Tabs:
+  - **Accounts** — list, create, edit, delete, store password, test
+    connection, enable/disable sync, via `/v1/admin/accounts*`. Edits send
+    only the changed fields; `auth_method` is locked on edit (recreate the
+    account to change it); folder-filter editing is not in the form yet (#206).
+  - **Daemon** — the fused `/v1/admin/daemon` view (process state, per-worker
+    heartbeats with the server's `stale` flag, recent log), refreshed every
+    2 s; start/stop/restart (disabled when the daemon is supervised
+    externally), reload, and per-account restart-sync. A rejected action
+    (e.g. a 409) stays on screen; a success message clears after 5 s.
+  - **Users** and **Imports** — placeholders; use the web admin UI
+    (`/admin/users`, `/admin/imports`) or the CLI.
+  - **Gmail Connect is absent on purpose**: `POST
+    /v1/admin/accounts/{id}/oauth/start` is still cookie-only, so a bearer
+    client cannot start the flow. Use the web admin UI or `localmail
+    oauth-login`.
+- **Download limits.** A raw message, an attachment download or preview, and
+  any JSON response body are each capped at 100 MiB, read under the cap (a
+  chunked body without `Content-Length` cannot buffer past it); error bodies
+  are capped at 64 KiB. Downloads get a 300 s budget (other requests 15 s); a
+  timeout is reported as such, and other failures name their cause. Saving an
+  attachment writes a hidden temp file beside the destination and renames it
+  into place, so a failed save never leaves a truncated file.
 
 ## Build a release bundle
 
@@ -41,7 +102,13 @@ Produces a platform-specific bundle in `src-tauri/target/release/bundle/`.
 
 ## Manual smoke (Sub-plan 1 acceptance)
 
-After `npm run tauri dev`:
+*Historical.* The "Greet from Rust" demo UI was replaced by the Connect screen
+in Sub-plan 2 (the `greet` command still exists in Rust and `src/lib/tauri.ts`,
+but nothing renders it). Today the equivalent check is: a window titled
+"localmail" opens on the Connect screen, DevTools shows no console errors, and
+closing the window ends `tauri dev` cleanly.
+
+After `npm run tauri dev` (original steps):
 
 1. A native window titled "localmail" opens.
 2. Type a name in the input (default "world") and click "Greet from Rust".
@@ -56,9 +123,9 @@ If any of those fail, that's a Sub-plan 1 regression worth fixing before moving 
 Requires `localmail serve` running on your machine. Easiest setup:
 
 ```bash
-# In a separate terminal, from the localmail repo root:
-cd .claude/worktrees/phase2-hybrid-search   # or wherever your server checkout lives
+# In a separate terminal, from the localmail repo root (your server checkout):
 unset VIRTUAL_ENV && uv run localmail add-api-user alice         # if alice doesn't exist
+unset VIRTUAL_ENV && uv run localmail grant-account alice <account-name>  # alice sees no mail without a grant
 unset VIRTUAL_ENV && uv run localmail serve --bind 127.0.0.1     # listens on https://127.0.0.1:8443
 ```
 
@@ -76,15 +143,15 @@ Acceptance steps:
    The fingerprint should be 64 lowercase hex chars.
 3. Click "Trust this certificate". App moves to **Login** screen.
 4. Enter `alice` / `hunter2` (whatever password you set in step 0 above) and submit.
-   App moves to **Authenticated Shell**.
+   App moves to the **Main view** (originally an "Authenticated Shell").
 5. Header shows `alice` and capability pills: `search`, `attachments`, `attachment_text`
    light up green; `threading`, `send` are struck-through grey.
-6. Click "Refresh token". UI stays on the same screen; no error.
+6. Click "Refresh session" (originally "Refresh token"). UI stays on the same screen; no error.
 7. Click "Log out". App moves back to Login.
 8. Quit the app (Cmd+Q on macOS). Re-launch (`npm run tauri dev` again).
    App should bypass Connect (pin saved) and go straight to Login (token cleared at logout).
-9. Log in again. Should land on AuthShell as before.
-10. Quit. Re-launch. Should now go straight to AuthShell (token still valid).
+9. Log in again. Should land on the Main view as before.
+10. Quit. Re-launch. Should now go straight to the Main view (token still valid).
 
 If any step fails, capture the offending console output (DevTools → Console) AND the
 output of `npm run tauri dev` from the terminal, then report.
@@ -113,6 +180,9 @@ empty — not a bug).
 cd gui
 npm run tauri dev
 ```
+
+*Partly superseded by Sub-plan 4:* tree narrowing is now server-side (steps
+3–4) and HTML bodies render (step 6); the remaining steps still apply.
 
 Acceptance steps:
 
@@ -146,10 +216,8 @@ tauri dev` terminal output, then report.
 
 ## Manual smoke (Sub-plan 4 acceptance)
 
-Prereqs: server from Phase A (`account_ids`/`folder_ids` filter wiring) must be
-running. If you see a `ValidationFailed: filter 'account_ids' is accepted by
-the API schema but not yet wired through to the search backend` chip in the
-GUI, Phase A has not been merged into the server build you're hitting.
+Prereqs: any current `localmail serve` (the `account_ids`/`folder_ids` filter
+wiring this sub-plan needed has long been on `main`).
 
 ```bash
 cd gui
@@ -183,7 +251,8 @@ Acceptance steps:
    a "Load images for this message" button appears above the body. Click it —
    images load.
 9. **Body toggle.** Click "Plain" — switches to plain-text rendering. Click
-   "HTML" — switches back. "Raw" shows the deferred placeholder for now.
+   "HTML" — switches back. "Raw" shows a "Load raw bytes" button; the raw
+   RFC822 text then renders with an encoding selector.
 10. **Attachment download.** Open a message with attachments. Each
     attachment shows as a chip with a Download button. Click Download — save
     dialog appears, choose a destination, file is written.
@@ -201,16 +270,13 @@ dev` terminal output, then report.
 
 ## Talking to the server
 
-The client expects a `localmail serve` HTTPS endpoint. The connection URL, username, password, and TLS cert pin are stored in the OS keyring — landed in Sub-plan 2 (not in this scaffolding).
+The client expects a `localmail serve` HTTPS endpoint. The server URL, username, TLS cert pin and bearer token are stored in the OS keyring (service `localmail-gui`); the password is never stored. Non-secret preferences (Settings) live in the webview's localStorage.
 
 ## Security baseline
 
 Sub-plan 1 ships a scaffolding-only webview that renders no remote or user-supplied content. Two knobs were called out during review of PR #14:
 
-- **CSP** — [`tauri.conf.json`](src-tauri/tauri.conf.json) now ships a strict default: `default-src 'self'`, IPC channel for `connect-src`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'` (Svelte injects scoped styles inline), `img-src 'self' data:`, plus `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`. Tauri auto-appends nonces/hashes for the bundled output. **Sub-plan 4 (HTML email rendering) must NOT loosen this policy** — email body HTML must be sanitized server-side and/or sandboxed in a `srcdoc` iframe with its own CSP, not by punching holes in the app-level policy.
+- **CSP** — [`tauri.conf.json`](src-tauri/tauri.conf.json) now ships a strict default: `default-src 'self'`, IPC channel for `connect-src`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'` (Svelte injects scoped styles inline), `img-src 'self' data: https: http:` (widened since, for user-allowed remote images in mail), `font-src 'self' data:`, plus `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`. Tauri auto-appends nonces/hashes for the bundled output. **Sub-plan 4 (HTML email rendering) must NOT loosen this policy** — email body HTML must be sanitized server-side and/or sandboxed in a `srcdoc` iframe with its own CSP, not by punching holes in the app-level policy.
 - **`shell:allow-open` scope** — left at the default. Per Tauri 2 docs the default scope is restricted to `http`, `https`, `tel`, and `mailto` schemes — `file:` and `javascript:` are excluded out of the box, so this is already safe for email-link handling. If/when we move to `tauri-plugin-opener` the explicit glob-based scope syntax can pin this further.
 
-Lower-priority follow-ups still tracked:
-
-- Tighten `tsconfig.json` (`noUnusedLocals`, `noUnusedParameters` → `true`) once Sub-plan 2 adds real surface — [issue #17](https://github.com/hherb/localmail/issues/17).
-- Add a CI workflow for `gui/` — [issue #18](https://github.com/hherb/localmail/issues/18).
+Both follow-ups from that review are done: `tsconfig.json` sets `noUnusedLocals` and `noUnusedParameters` to `true` ([issue #17](https://github.com/hherb/localmail/issues/17)), and `gui/` has a CI workflow, `.github/workflows/gui-ci.yml` ([issue #18](https://github.com/hherb/localmail/issues/18)).

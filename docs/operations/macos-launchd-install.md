@@ -13,9 +13,11 @@ root LaunchDaemon has no access to the unlocked login keychain.
 > not "runs headless before anyone logs in". Because both Postgres and the
 > keychain-dependent agents start only in your GUI session, a Mac that reboots
 > and sits at the login window will not sync until someone logs in. Truly
-> headless operation would require moving secrets out of the login keychain and
-> running a root LaunchDaemon — out of scope, and not recommended for a personal
-> Mac.
+> headless operation would need the secrets out of the login keychain — the
+> `[secrets] backend = "file"` store and `localmail migrate-secrets` (see
+> README, *Headless secret storage*) do that — plus a root LaunchDaemon and a
+> Postgres that starts without a login. Not covered here, and not recommended
+> for a personal Mac.
 
 Throughout, substitute your own paths for these examples:
 
@@ -30,7 +32,7 @@ Throughout, substitute your own paths for these examples:
   enable "start server automatically" so the server (not just the app) comes up
   at login. The daemon has built-in startup backoff (1 s → 60 s), so it tolerates
   Postgres coming up a few seconds late.
-- **`uv` installed** and the project synced (`uv sync`).
+- **`uv` installed** and the project synced (see step 1 for the sync command).
 - The archive already configured: `~/.config/localmail/config.toml`, secrets in
   the Keychain (`localmail list-accounts` shows them), and — for `serve` — TLS
   cert/key at `~/.config/localmail/tls/{cert,key}.pem`.
@@ -39,15 +41,17 @@ Throughout, substitute your own paths for these examples:
 
 ```bash
 cd ~/src/localmail
-uv sync --extra mcp     # serve imports localmail.mcp unconditionally
+uv sync --extra extraction --extra mcp   # serve imports localmail.mcp unconditionally
 ```
 
 > **Gotcha:** `serve` fails at startup with `ModuleNotFoundError: No module
 > named 'mcp'` unless the `mcp` extra is installed — even when `[mcp] enabled`
 > is false (the OAuth registration guard imports the package at module load).
 > A plain `uv sync` **removes** the extra again, which will break `serve` on the
-> next launch. Always sync with `--extra mcp` on a serve host (add `--extra
-> extraction` too if you use docling). The daemon alone does not need it.
+> next launch. Always sync with `--extra extraction --extra mcp`: a sync
+> without `extraction` likewise uninstalls docling and the OCR engines, which
+> silently costs every scanned-PDF extraction. The daemon alone does not need
+> `mcp`.
 
 ## 2. Migrate the database
 
@@ -206,7 +210,7 @@ launchctl bootout gui/$UID_NUM/com.localmail.daemon
 ./.venv/bin/localmail daemon status
 ```
 
-**After pulling new code:** `git pull && uv sync --extra mcp && ./.venv/bin/localmail init-db`,
+**After pulling new code:** `git pull && uv sync --extra extraction --extra mcp && ./.venv/bin/localmail init-db`,
 then `kickstart -k` both agents.
 
 ## Optional: create an admin user

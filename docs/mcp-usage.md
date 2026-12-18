@@ -28,11 +28,16 @@ or Claude Code can call autonomously.
 ### 1. Install the optional extra
 
 The MCP server is gated behind the optional `mcp` uv extra (it pulls
-`mcp>=1.13.0`):
+`mcp>=1.30.0`, held on the 1.x line by the lock):
 
 ```bash
-uv sync --extra mcp
+uv sync --extra extraction --extra mcp
 ```
+
+Always pass **both** extras on every sync: uv installs only the extras you
+name and *removes* the rest, so a plain `uv sync` (or `uv sync --extra mcp`
+alone) uninstalls docling/OCR, and `uv sync --extra extraction` alone
+uninstalls the MCP server.
 
 If the extra is **not** installed, `localmail serve` still runs normally — it
 logs a single INFO line noting the MCP mount was skipped, and the `/mcp`
@@ -66,8 +71,15 @@ The simplest way to authenticate an agent is an API key, which an admin issues
 and which never expires:
 
 ```bash
-localmail add-api-key my_agent --grant work
+uv run localmail add-api-key my_agent --grant work-fastmail   # repeat --grant per account
 ```
+
+The key is printed once on stdout and stored only as a hash. `add-api-key`
+creates its own *service* principal (it cannot log in and can never reach an
+admin route), so it needs no `add-api-user`; grant more accounts later with
+`localmail grant-account my_agent <account>`. `localmail list-api-keys`,
+`revoke-api-key NAME` (kill the credential, keep the principal and grants) and
+`remove-api-key NAME` manage it.
 
 Use the printed value as the bearer token below. A login-issued token still
 works and is what you want for a human-driven client; an API key is for an
@@ -100,6 +112,7 @@ separate refresh-token credential** — `POST /v1/auth/refresh` rotates the
 existing bearer: send the current token in `Authorization: Bearer <token>` and
 receive a new `{"token", "expires_at"}` in return; the old token is revoked.
 This applies to **login-issued tokens only**; an API key is refused here.
+
 **Discovery (RFC 9728):** a spec-strict MCP client can discover that `/mcp` is a
 protected resource. An unauthenticated request to `/mcp` returns `401` with a
 `WWW-Authenticate: Bearer … resource_metadata="…"` challenge pointing at
@@ -143,8 +156,8 @@ auto-derived as `<resource_server_url>/mcp`, so discovery and the endpoint URLs
 are self-consistent. Setting `[mcp] authorization_servers` explicitly is still
 honoured for pointing at an external IdP instead.
 
-The `mcp` extra must also be installed (`uv sync --extra mcp`), as with the
-opaque-bearer mode.
+The `mcp` extra must also be installed (`uv sync --extra extraction --extra
+mcp`), as with the opaque-bearer mode.
 
 ### The cold-connect flow
 
@@ -267,11 +280,22 @@ accounts the token's user has been granted.
 
 | Tool | Parameters | When to use |
 | --- | --- | --- |
-| `search` | `query` (optional — omit it or pass null for a filter-only search), `sort="rank"\|"date"`, `sort_order="asc"\|"desc"` (omit both when paging), `limit`, `cursor`, `account_ids`, `folder_ids`, `date_from`, `date_to`, `from_addr`, `to`, `subject`, `attachment_name` (a case-insensitive substring of any attachment's file name), `has_attachment`, `lang` (a code, or a list matching any of them), `smart` | Hybrid lexical + vector search over the archive. The default entry point for "find mail about X". Every word of `query` is required unless it uses web-search syntax: `invoice OR bill` (`or` in any case), `"exact phrase"`, `-excluded`. An excluded word is excluded on every ordering; required words and phrases are exact with `sort="date"`, while the rank ordering also returns semantic neighbours. A query of only exclusions is not rankable, so it is answered date-ordered. A filter operator typed into `query` (`from:`, `to:`, `subject:`, `attachment_name:`, `after:`, `before:`) overrides the matching structured parameter, so set each constraint in one place. Rank-ordered by default, with equally relevant messages ordered newest first; pass `sort="date"` for strictly newest-first, and `sort_order="asc"` alongside it for oldest-first — pairing `sort_order="asc"` with the rank ordering is rejected, since the rank path searches a bounded candidate pool and reversing it would surface the least relevant of the top hits rather than of the archive. A query with no free text (blank, or only filter operators) cannot be ranked at all, so `sort="rank"` for one is rejected too — omit `sort` and it resolves to the ordering that will actually serve the request — the response reports which one ran as `sort_applied`, and whether ranking was possible at all as `rankable`. Pass `smart=true` for a local LLM query rewrite (page 1 only). The response carries `rewrite_status` (`applied`, `unavailable`, `failed`, `not_attempted`, or `not_requested`) and an optional curated `rewrite_note` with an actionable detail; `rewrite_skipped` (kept for back-compat) is true only for `unavailable`/`failed`. On a continuation page `smart` is ignored and the status is `not_attempted`. |
-| `get_message` | `message_id`, `headers="compact"\|"full"\|"list"` | Fetch one message's headers, body, and attachment list once search/browse has surfaced its ID. `headers="list"` gives one `{name, value}` entry per occurrence in wire order — use it for `Received` chains and `Authentication-Results`. Each attachment entry carries `filename`, `sha256`, `content_type` (stored MIME type), and `size` (decoded bytes) — enough to decide text-vs-original retrieval and size a download before fetching. |
-| `get_attachment` | `sha256`, `mode="text"\|"metadata"` | Read an attachment's **extracted text** or its metadata. Never returns raw bytes. |
-| `list_messages` | `account_ids`, `folder_ids`, `limit`, `cursor` | Keyset date-ordered browse (newest first) when you want recent mail narrowed at most by account or folder — "show me recent mail". For any other filter, call `search` without a `query`. |
+| `search` | `query` (optional — omit it or pass null for a filter-only search), `sort="rank"\|"date"` and `sort_order="asc"\|"desc"` (both default to unset; omit both when paging), `limit` (1–200, default 50), `cursor`, `account_ids`, `folder_ids`, `date_from`, `date_to`, `from_addr`, `to`, `subject`, `attachment_name` (a case-insensitive substring of any attachment's file name), `has_attachment`, `lang` (a code, or a list matching any of them), `smart` | Hybrid lexical + vector search over the archive. The default entry point for "find mail about X". Every word of `query` is required unless it uses web-search syntax: `invoice OR bill` (`or` in any case), `"exact phrase"`, `-excluded`. An excluded word is excluded on every ordering; required words and phrases are exact with `sort="date"`, while the rank ordering also returns semantic neighbours. A query of only exclusions is not rankable, so it is answered date-ordered. A filter operator typed into `query` (`from:`, `to:`, `subject:`, `attachment_name:`, `after:`, `before:`) overrides the matching structured parameter, so set each constraint in one place. Rank-ordered by default, with equally relevant messages ordered newest first; pass `sort="date"` for strictly newest-first, and `sort_order="asc"` alongside it for oldest-first — pairing `sort_order="asc"` with the rank ordering is rejected, since the rank path searches a bounded candidate pool and reversing it would surface the least relevant of the top hits rather than of the archive. A query with no free text (blank, or only filter operators) cannot be ranked at all, so `sort="rank"` for one is rejected too — omit `sort` and it resolves to the ordering that will actually serve the request — the response reports which one ran as `sort_applied`, and whether ranking was possible at all as `rankable`. Pass `smart=true` for a local LLM query rewrite (page 1 only). The response carries `rewrite_status` (`applied`, `unavailable`, `failed`, `not_attempted`, or `not_requested`) and an optional curated `rewrite_note` with an actionable detail; `rewrite_skipped` (kept for back-compat) is true only for `unavailable`/`failed`. On a continuation page `smart` is ignored and the status is `not_attempted`. |
+| `get_message` | `message_id`, `headers="compact"\|"full"\|"list"` (default `"compact"`, no headers) | Fetch one message's headers, body, and attachment list once search/browse has surfaced its ID. `headers="list"` gives one `{name, value}` entry per occurrence in wire order — use it for `Received` chains and `Authentication-Results`. Each attachment entry carries `filename`, `sha256`, `content_type` (stored MIME type), and `size` (decoded bytes) — enough to decide text-vs-original retrieval and size a download before fetching. |
+| `get_attachment` | `sha256`, `mode="text"\|"metadata"` (default `"text"`) | Read an attachment's **extracted text** or its metadata (filename, MIME type, size). Never returns raw bytes. `mode="text"` is not-found until the extraction worker has processed the blob; retry later or ask for `"metadata"`. |
+| `list_messages` | `account_ids`, `folder_ids`, `limit` (1–200, default 50), `cursor` | Keyset date-ordered browse (newest first) when you want recent mail narrowed at most by account or folder — "show me recent mail". For any other filter, call `search` without a `query`. |
 | `list_accounts` | — | Enumerate the accounts this agent is allowed to read. |
+
+### HTTP-only search options
+
+`POST /v1/search` also accepts `fields` (project each hit to the named keys,
+including the opt-in `snippet`, `attachment_filename`, `attachments` and
+`date_local`) and `snippet_chars` (snippet window width). **The MCP `search`
+tool takes neither.** `/v1/version` advertises one server-wide `api_minor`, so
+an agent that sees it and passes `fields` over MCP gets no error: the MCP SDK
+silently drops tool arguments it does not declare (#368). Over MCP every hit
+carries the default key set; use the HTTP route if you need projection or a
+sized snippet.
 
 ### Paging
 
@@ -334,6 +358,8 @@ Two rules for a `search` cursor. Both are enforced, the first only partly:
   `sort_applied`, `rankable`, `rewrite_skipped`, `rewrite_status`,
   `rewrite_note`, `rewrite_note_code`) is listed and required, so a client
   that reads tool schemas can rely on all of them being present.
+  `total_estimate` is always `null` (no count is computed); a `null`
+  `next_cursor` is the only end-of-results signal.
 
 If a `search` cursor has expired (its underlying result pool was evicted from
 the in-process cache — TTL, LRU, or a `serve` restart), the tool returns a
@@ -365,18 +391,38 @@ state_signing_key = ""
 
 [mcp]
 enabled = false                                 # mount /mcp inside `localmail serve`
-                                                # (requires: uv sync --extra mcp)
-resource_server_url = "https://your-host:8443"  # public origin; set this behind a proxy
-                                                # so RFC 9728 discovery is correct
+                                                # (requires: uv sync --extra extraction --extra mcp)
+issuer_url = "http://localhost:8443"            # default authorization server advertised
+                                                # in RFC 9728 metadata (AS off)
+resource_server_url = "https://your-host:8443"  # public origin, NO /mcp suffix; set this
+                                                # behind a proxy so discovery is correct
+# authorization_servers = ["https://idp.example"]  # default: [issuer_url], or
+                                                # <resource_server_url>/mcp when the AS is on
+# resource_indicators = ["https://your-host:8443/mcp"]  # RFC 8707 accepted audiences;
+                                                # default: [<resource_server_url>/mcp]
 
 # OAuth authorization-server mode (opt-in, default off):
 authorization_server_enabled = false
+oauth_require_resource_indicator = false        # true: /authorize without `resource` is refused
 oauth_access_token_ttl_s = 3600                 # 1 hour
 oauth_refresh_token_ttl_s = 2592000             # 30 days, sliding
+oauth_authorization_code_ttl_s = 60             # authorization codes are single-use
+oauth_consent_state_ttl_s = 300                 # how long the consent screen stays valid
 oauth_registration_max = 20                     # per-IP DCR rate-limit
 oauth_registration_window_s = 3600              # window for the rate-limit above
 oauth_client_unused_retention_s = 86400         # 24h; unused registered clients pruned
 ```
+
+**Audience (RFC 8707) checks are localmail's, not the SDK's.** localmail
+constructs the MCP SDK with `validate_token_resource=False` explicitly: the SDK
+check would refuse every token, because neither of localmail's verifiers fills
+in the SDK's `AccessToken.resource`. Both the authorization-server path and the
+opaque-bearer path instead go through `access.load_access`, which compares the
+token's stored binding against `resource_indicators`. A token with no binding
+(every login-issued token and API key) is unrestricted; a bound token whose
+audience is not accepted is refused, even after the authorization server has
+been switched off (#401). A `resource_indicators` list in which every entry is
+malformed makes `serve` fail at startup rather than accept everything.
 
 `resource_server_url` is advertised in the RFC 9728 protected-resource metadata.
 Opaque-bearer clients configure their token directly and do not use it — set it
@@ -390,4 +436,9 @@ adds `oauth_clients`, `oauth_authorization_codes`, `oauth_refresh_tokens`,
 `oauth_registration_attempts`, and a nullable `api_tokens.oauth_client_id`.
 Migration `0029_oauth_refresh_token_family.sql` then adds
 `oauth_refresh_tokens.family_id` + `consumed_at` (refresh-token family
-revocation on reuse) plus an `oauth_refresh_tokens(client_id)` index.
+revocation on reuse) plus an `oauth_refresh_tokens(client_id)` index;
+`0030_api_tokens_refresh_family.sql` tags OAuth access tokens with their refresh
+family (so a detected reuse purges them too); and
+`0031_oauth_resource_indicator.sql` adds the RFC 8707 `resource` /
+`oauth_resource` binding columns. All migrations are applied by
+`localmail init-db` whether or not the authorization server is enabled.

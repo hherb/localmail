@@ -597,6 +597,13 @@ extractor gets nothing and the docling fallback takes over. docling can OCR
 those pages, but it **ships no OCR engine of its own** — one has to be
 installed alongside it.
 
+The fallback also takes a PDF the pure-Python extractor refuses outright.
+Since pypdf 7 that includes a PDF whose streams name their filter by its
+abbreviation (`/Fl` for `/FlateDecode`): 6 of about 3,900 PDFs in one archive,
+all from one invoicing system. They are still extracted, by docling, at a
+few seconds each. Without the `extraction` extra they land in
+`failed_extractions` instead.
+
 `search.extractor_ocr_engine` (default `"auto"`) decides which:
 
 | value | behaviour |

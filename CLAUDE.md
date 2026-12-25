@@ -3099,6 +3099,70 @@ hygiene.** The re-lock moved exactly those two (4.3.0 → 4.11.0, 2.9.1 →
   `ocrmac` on both. The DGX was not probed: neither package is on the PDF
   path, so there is nothing aarch64-specific to see.
 
+**The December 2026 round (Dependabot #210–#247) raised three floors and one
+crate; pypdf is the mail-reachable one, and it is a major.** The re-lock moved
+exactly `pypdf` 6.21.4 → 7.4.2, `filelock` 4.2.4 → 4.7.0 and `sqlparse`
+0.6.0 → 0.6.1. Run on the DGX, so every measurement below is aarch64.
+
+- **`pypdf>=7.2.0`** (#246, HIGH, memory exhaustion through crafted CMap
+  entries). Text extraction loads a font's CMap, so an emailed PDF reaches it.
+  **Not byte-identical this time**, measured over every PDF in the DGX
+  archive, 6.21.4 against 7.4.2. The set is 4,003 blobs: the 3,514 typed
+  `application/pdf` and the 489 others that carry a page count (420 of them
+  PDFs under another type):
+  - 2,030 byte-identical, 207 raise the same error under both.
+  - 1,759 differ **only in whitespace**: the non-whitespace characters are the
+    same, in the same order. On a 230-PDF sample the moves are repairs:
+    `word ,` → `word,`, `non -refundable` → `non-refundable`, split words
+    rejoined, `SupportSoftware` → `Support Software`. The change arrives
+    between 7.0.0 and 7.2.0 (on a 40-PDF sample 4 differ at 7.0.0, 39 at
+    7.2.0), so no release fixes #246 without it.
+  - 1 differs in characters: control bytes (`\x10`, `\x11`) now decode as
+    the parentheses they stood for.
+  - **6 that extracted now raise**: `The filter name /Fl is deprecated and has
+    been removed in pypdf 7.0.0`. All six are one sender's invoices. They fall
+    to the docling fallback (`_process_blob` step 4a), which extracts each
+    (3.5–18.6 s, run for real). Without `[extraction]` they would be
+    `failed_extractions` rows under `lightweight`.
+  - **Stored text is not re-extracted**, so nothing already in
+    `attachment_text` changes; only PDFs extracted after the deploy get the
+    new spacing. The hyphen repair matters for keyword search (#475): a code
+    split as `QX7 -KLM` does not match `QX7-KLM`.
+  - The `fontTools is required` log line is not new (164 PDFs logged it under
+    6.21.4, 42 under 7.4.2); nothing was added for it.
+  - The probe was a scratch script and is not kept: it needs a real archive.
+- **`filelock>=4.3.0`** (#211–#240, 37 alerts) and **`sqlparse>=0.6.1`**
+  (#247, PHP output filter) are hygiene. `_split_statements` over all 37
+  migrations is byte-identical under 0.6.1. The OCR probe (`auto`, which
+  selects rapidocr here, and `rapidocr`) is byte-identical in all six cells.
+- **`cookie` 0.18.1 → 0.18.3** in `gui/src-tauri/Cargo.lock` (#210). It
+  arrives through tauri, so there is no floor to declare. The advisory needs
+  private cookies in a process that forks; the GUI uses neither. **Not built
+  here**: the DGX has no webkit/gtk dev libraries, so CI's cargo jobs are the
+  check.
+- **`uv.lock` was written by uv 0.14.0, run as `uv tool run uv@latest
+  lock`.** The DGX's uv 0.11.32 rewrites the lock's `revision = 5` as `3`;
+  nothing else differed, but do not let an older uv restamp it.
+- **Left open, each for a reason:**
+  - **#243 (transformers < 5.25.0, HIGH) is blocked by the docling cap.**
+    transformers 5.25 needs `huggingface-hub>=2.4`; docling up to 2.142.1
+    requires `<2`. Lifting the cap was probed in a throwaway venv: docling
+    2.159.2 (with ibm-models 4.0.6, docling-parse 7.29.1, transformers 5.27.1,
+    hub 2.8.0, fastembed 0.10.0) **still drops the Qty cell** of
+    `native_table`, under `auto` and `rapidocr`. The scanned fixtures pass.
+    The cap stays. Embeddings under that stack are bit-identical to today's.
+    The advisory is in `transformers serve`, which nothing here runs.
+  - **#71 (accelerate) is not fixed by a newer release.** 1.15.0 and 1.16.0
+    exist and are outside the advisory's `<= 1.14.0`, but 1.16.0's
+    `load_checkpoint_in_model` still joins `weight_map` entries onto the
+    checkpoint folder unchecked (read in the installed source). Bumping it
+    would close the alert and fix nothing, so it was tried and taken back out.
+  - **#245 (Pillow <= 13.0.0)** has no fixed release. It needs `ImageMath`
+    division on a crafted TIFF; `grep -rn ImageMath src/` is empty.
+  - **#242 (vite, dev server)** needs `npm audit fix`; the DGX has no Node.
+  - **#115 and #198–#200 (rustls) are open again** although the lock still
+    holds 0.23.46 and they were dismissed in November. Stale; not chased.
+
 **Acceptance eval harness**: `tests/acceptance/run_recall_eval.py` seeds the
 synthetic multilingual corpus, runs the embed worker, and reports recall@K +
 MRR@K per language. Phase-1 gates: recall@20 >= 80% and MRR@20 >= 0.5 for

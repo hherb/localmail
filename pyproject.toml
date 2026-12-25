@@ -31,7 +31,7 @@ dependencies = [
     # reason: Dependabot #182 (HIGH) and #183/#184 (LOW), < 4.2.1. All three
     # are in `ReadWriteLock`/`SoftFileLock` or Windows-only, and only the model
     # cache takes a lock here, so hygiene. Raised to 4.3.0 for Dependabot
-    # #211–#240 (37 alerts, six MEDIUM, the rest LOW): the same lock classes
+    # #211–#240 (30 alerts, five MEDIUM, the rest LOW): the same lock classes
     # again (`ReadWriteLock`, `SoftFileLock`, the strict and async variants)
     # and Windows oplocks. Still hygiene, for the same reason.
     "filelock>=4.3.0",

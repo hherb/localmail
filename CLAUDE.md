@@ -3131,7 +3131,7 @@ exactly `pypdf` 6.21.4 → 7.4.2, `filelock` 4.2.4 → 4.7.0 and `sqlparse`
   - The `fontTools is required` log line is not new (164 PDFs logged it under
     6.21.4, 42 under 7.4.2); nothing was added for it.
   - The probe was a scratch script and is not kept: it needs a real archive.
-- **`filelock>=4.3.0`** (#211–#240, 37 alerts) and **`sqlparse>=0.6.1`**
+- **`filelock>=4.3.0`** (#211–#240, 30 alerts) and **`sqlparse>=0.6.1`**
   (#247, PHP output filter) are hygiene. `_split_statements` over all 37
   migrations is byte-identical under 0.6.1. The OCR probe (`auto`, which
   selects rapidocr here, and `rapidocr`) is byte-identical in all six cells.

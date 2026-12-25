@@ -1,0 +1,305 @@
+# Keyword search over attachment text (#475)
+
+**Status:** draft for operator review, 2026-12-26. Nothing is built. Three
+rulings are in (below); two questions are open, in "Open decisions".
+
+## Problem
+
+The extracted text of an attachment can be found by meaning but not by
+keyword. `attachment_chunks` has `text` and `embedding_v1` and no `tsvector`,
+and `search/arms.py` has no lexical arm over it. So:
+
+- `sort=date` (the exact-match ordering) finds no message by a word that
+  occurs only in its PDF;
+- under the default ranked sort an exact code from a PDF reaches its message
+  only through the embedding, and the message ranked third in the issue's
+  test;
+- `-word` does not exclude a message whose attachment holds the word
+  (`arms._message_where` says so in its docstring).
+
+The identifier a person searches for (an invoice number, a booking code, a
+serial number) is often in the attached document and nowhere else.
+
+## Rulings (operator, 2026-12-26)
+
+1. **A keyword query matches an attachment per document, not per chunk**, with
+   **no size cap**; combine per-chunk results at query time ("map-reduce")
+   if that is what it takes. A backfill is needed.
+2. **A match that exists only in attachment text gets two lexical votes in
+   the ranked fusion**, the same as a body match.
+3. **The chunker's 1,000,000 character cut goes by default; the setting
+   stays.** Documents already cut are re-chunked through the migration
+   (section 4). This also means such a document is embedded whole.
+
+## What was measured
+
+On a scratch copy of the DGX archive (40,210 messages, 7,679 with
+attachments; 32,620 attachment chunks over 4,333 documents, 56 MB of text;
+Postgres 18, warm, `jit` off). The scratch database was dropped afterwards.
+**Not measured on the Mac**, which holds about three times as much.
+
+**Migration cost.** `ALTER TABLE … ADD COLUMN fts tsvector GENERATED ALWAYS
+AS (to_tsvector('simple', text)) STORED` takes 6.5 s with the HNSW index
+present (the rewrite rebuilds every index; the HNSW build alone is 2.4 s),
+and the GIN index 1.2 s more. The index is 38 MB. The largest chunk tsvector
+is 4.4 KB (chunks are at most 513 tokens), so the 1 MiB tsvector limit
+cannot be reached.
+
+**How the date-ordered search can read attachment text.** One page of 51,
+newest first, for a rare word (`trimaran`, 8 documents), two common ones
+(`invoice`, 1,500 documents; `qantas`, 538) and an absent one:
+
+| Form of the attachment predicate | rare | `invoice` | `qantas` | absent |
+|---|---|---|---|---|
+| today (body and file names only) | 0.03 ms | 7.9 ms | 4.6 ms | 0.01 ms |
+| `OR EXISTS (… chunk matches AND m.attachments @> …)` | 562 ms | 1,517 ms | > 8 s | 326 ms |
+| `OR m.id IN (SELECT … chunks JOIN messages …)` | 288 ms | 27.8 s | 105 s | 289 ms |
+| **`OR m.id = ANY(ARRAY(SELECT … documents, then messages))`** | **0.2 ms** | **33 ms** | **16 ms** | **0.04 ms** |
+| the same through a `message_id, sha256` link table, as `IN` | 288 ms | 9 ms | 9 ms | 285 ms |
+| a per-message tsvector side table, as `EXISTS` or `IN` | 289 ms | 16 ms | 5 ms | 288 ms |
+
+Only the `= ANY(ARRAY(…))` form is fast at both ends. The array is computed
+once, before the walk, so the planner can still pick a bitmap scan for a
+rare word and the date index for a common one. Every other form makes the
+attachment test a per-row filter, which walks the whole archive for a rare
+or absent word (288 ms here, about three times that on the Mac). The storage
+behind the predicate matters much less than its form.
+
+**Per document against per chunk.** Documents matched by a two-word query:
+
+| Query | per document | per chunk | reduce time | date page |
+|---|---|---|---|---|
+| `trimaran kendrick` | 6 | 6 | 0.1 ms | 0.4 ms |
+| `qantas invoice` | 447 | 277 | 66 ms | 74 ms |
+| `invoice total` | 1,236 | 1,204 | 64 ms | 83 ms |
+| `the invoice` | 1,006 | 988 | 110 ms | 132 ms |
+| `"tax invoice" gst` | 1,016 | 956 | 13 ms | 29 ms |
+
+**A ranked arm over chunks** (top 150 chunks, fanned out to messages as the
+vector attachment arm does): 0.2 ms rare, 6 ms `invoice`, 13 ms `qantas`,
+91 ms for `the` (25,580 chunks to rank). Joining through a link table
+instead of `m.attachments @>` changed none of these by more than 2 ms.
+
+**Without a stored column** (an expression index, ranking on
+`to_tsvector('simple', text)` computed per row): about 31 µs per chunk
+ranked, so 0.8 s for `the`.
+
+**`-word` exclusion**, reading attachment text: 54 ms for `-qantas` over the
+whole archive (0.16 ms today), 88 ms for `qantas -invoice` (2.6 ms today).
+
+**Chunking today cuts a document at 1,000,000 characters**
+(`search.extractor_max_extracted_chars`). Three DGX documents are over it;
+the longest extraction is 1.73 M characters.
+
+## Approaches
+
+1. **Per chunk only.** The generated column, one lexical arm, and the date
+   walk asking "does any chunk match". Simplest. Required words must share a
+   chunk, which loses 170 of 447 documents on `qantas invoice`. Ruled out by
+   ruling 1.
+2. **A second tsvector over each whole document.** Matches per document, but
+   one tsvector cannot exceed 1 MiB, so it needs a cut. Ruled out by "no
+   size cap".
+3. **A per-message tsvector side table.** Words may sit in different
+   attachments of one mail. Has the same 1 MiB limit, needs upkeep from two
+   directions (a new mail carrying a known document; a document extracted
+   after its mail), and gains nothing on speed. Not chosen.
+4. **Chunks as the stored unit, combined per document at query time.**
+   **Chosen.** One generated column and one GIN index. The query asks which
+   chunks hold each required term, then keeps the documents where every
+   required term was found in some chunk. No stored value can outgrow a
+   limit, so there is no cap to choose, and there is nothing to keep in
+   step.
+
+## Design
+
+### 1. Schema: migration `0040`
+
+```sql
+ALTER TABLE attachment_chunks
+    ADD COLUMN IF NOT EXISTS fts tsvector
+    GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED;
+CREATE INDEX IF NOT EXISTS attachment_chunks_fts_idx
+    ON attachment_chunks USING GIN (fts);
+```
+
+The same shape as `message_chunks.fts` (migration `0006`). A generated
+column means the extract and embed workers change nothing: every chunk they
+insert is indexed by the database.
+
+**The migration is the backfill for existing chunks**, and it cannot be
+pending: when `init-db` returns, every chunk has its tsvector. It takes an
+`ACCESS EXCLUSIVE` lock on `attachment_chunks` for the rewrite, so stop the
+daemon first, as for any migration. Add it to `estimate-upgrade`.
+
+A stored column is used, not an expression index, because ranking would
+otherwise recompute the tsvector for every matching chunk.
+
+### 2. One rule for "which documents match": `search/attachment_text_match.py`
+
+A new pure module (no IO), in the shape of `attachment_names.py`. It owns:
+
+- **The query as groups of terms.** `websearch_to_tsquery` reads the free
+  text as an OR of AND-groups (`a b OR c -d` is `(a & b) | (c & !d)`;
+  checked on Postgres 18). `query.py` already tokenizes the free text and
+  knows which tokens are `OR` and which are exclusions. A new pure function
+  there returns the groups: each group a list of required terms and a list
+  of excluded terms, each term the token as typed (a word, a `"phrase"`).
+  A term with no letter or digit is dropped, as `excluded_text` does. Each
+  `--smart` expansion term is one more single-term group.
+- **The per-document match**, as SQL over those groups. For one group with
+  required terms `t1 … tn` and excluded terms `x1 … xk`:
+
+  ```sql
+  SELECT c.sha256
+  FROM attachment_chunks c
+  WHERE c.fts @@ (q(t1) || … || q(tn) || q(x1) || … || q(xk))
+  GROUP BY c.sha256
+  HAVING bool_or(c.fts @@ q(t1)) AND … AND bool_or(c.fts @@ q(tn))
+     AND NOT bool_or(c.fts @@ q(x1)) AND …
+  ```
+
+  where `q(t)` is `websearch_to_tsquery('simple', %s)` for that one term, so
+  Postgres still parses every term (a hyphenated code such as `QX7-KLM`
+  stays the compound it is today). Several groups are OR-ed in the `HAVING`.
+  A group with no required term is skipped: it would match every document
+  that lacks a word, which is the case `names_match_sql` also turns off.
+- **The messages carrying those documents**, in the measured form:
+
+  ```sql
+  m.id = ANY(ARRAY(
+      SELECT m2.id FROM (<per-document match>) d
+      JOIN messages m2 ON m2.attachments @> jsonb_build_array(
+          jsonb_build_object('sha256', encode(d.sha256, 'hex')))))
+  ```
+
+  This is the join the vector attachment arm uses, served by
+  `messages_attachments_gin`. A document attached to several messages
+  matches each of them. The outer query's own filters (the account ACL
+  included) still apply to `m`.
+- **The exclusion**: a message is excluded when any chunk of any of its
+  attachments matches an excluded term. `!!websearch_to_tsquery('simple',
+  excluded_text)` turns `!a & !b` into "a or b" (checked), so the existing
+  `excluded_text` string is reused and no group logic is needed here.
+
+Every consumer below composes these, so the date walk, the two arms and the
+exclusion cannot disagree about what a match is.
+
+**A phrase or a word is never lost at a chunk edge.** Chunks are 512 tokens
+with 64 overlapping (`split_by_tokens`), so any run of up to 65 tokens lies
+whole inside some chunk. A cut can leave a word fragment at a chunk's edge
+(`invo`), which is then a searchable lexeme; accepted.
+
+### 3. Consumers
+
+- **Date walk** (`Searcher._date_keyset_search`): the text match becomes
+  `fts_v2 @@ q OR names OR <messages carrying a matching document>`.
+- **Exclusion** (`arms._message_where`): gains `AND NOT <messages carrying a
+  document with an excluded term>`. It applies to every arm and the walk.
+- **Arm 1** (`arm_bm25_messages`), the first vote: also returns a message
+  whose attachment matches per document. Its score for that message adds the
+  best chunk's `ts_rank_cd` against the OR of the required terms, at the
+  body's weight. The body-and-names half and the attachment half are scored
+  separately and summed per message (`UNION ALL`, then `GROUP BY`), so each
+  half keeps its index. An attachment-only hit reports its best chunk
+  (`chunk_table = "attachment_chunks"`), so its snippet shows the attachment
+  text and not an unrelated body.
+- **Arm 5** (`arm_bm25_attachment_chunks`, new), the second vote: the chunk
+  itself matches the whole query, ranked by `ts_rank_cd`. This mirrors arm 2
+  for bodies. `rrf_fuse` takes five arms.
+  - **The message filters apply before the arm's limit** (my call, from the
+    review of this document). Arm 4 takes its top chunks archive-wide and
+    filters afterwards, so under a narrow ACL, a date range or `from:` the
+    top chunks can all belong to messages the caller may not see, and the
+    arm returns nothing. A vector arm has no cheaper order; a lexical one
+    does, and arm 2 already filters first. So arm 5 resolves the matching
+    documents to messages, applies `_message_where`, and only then ranks and
+    cuts, keeping arm 4's per-chunk fan-out cap. **This shape was not
+    measured.** Arm 4 keeps its behaviour; that is a separate issue.
+  - **Words in different chunks of one document get one vote, not two**: arm
+    1 finds the document, arm 5 finds no chunk. A body match split across
+    chunks is treated the same way today (arm 1 yes, arm 2 no), so this is
+    what "the same as a body match" gives.
+
+Hydration, snippets, `attachment_filename` and `matched_chunk_table` already
+handle an `attachment_chunks` hit (arm 4 produces them), so the wire shape
+does not change and `api_minor` stays 6.
+
+### 4. No size cap: chunk the whole document
+
+The only limit on what is *indexed* of a stored extraction is the chunker's
+cut at `extractor_max_extracted_chars`, which ruling 3 removes by default.
+Two other limits decide whether text is extracted at all and are
+out of scope: `extractor_max_blob_bytes` (a blob over 50 MB is stored with
+no text) and `extractor_docling_max_pages` (200 pages on the OCR path).
+So:
+
+- the default becomes "no limit"; the setting stays for an operator who
+  wants one;
+- the three documents already cut (their last chunk ends in `[truncated]`)
+  are re-chunked: migration `0040` deletes their chunks, and the embed
+  worker's lazy chunker, which claims any extracted text with no chunks,
+  rebuilds and embeds them. `localmail embed-backfill` drains it on demand.
+  This is the one destructive step in the design: those documents lose
+  their embeddings and are found by neither keyword nor meaning until the
+  worker has rebuilt them;
+- `search-status` gains `attachment_texts_unchunked` (extracted text with no
+  chunks yet), the one count that can be pending.
+
+### 5. Tests and pins
+
+- **The issue's acceptance**, end to end on a seeded archive: `blackbutt`
+  with `sort=date` returns the one message whose PDF holds it; `QX7-KLM`
+  under the default sort ranks its message first.
+- **Per document**: two required words in different chunks of one document
+  match on the date walk and through arm 1; the same words in two different
+  documents do not.
+- **Shared blob**: one document attached to three messages matches all
+  three, each under its own account's ACL.
+- **Exclusion**: `-word` drops a message whose attachment holds the word, on
+  every arm and on the walk.
+- **The groups against Postgres**: for text that fits one chunk, the
+  per-document match must equal `to_tsvector('simple', text) @@
+  websearch_to_tsquery('simple', query)` over a table of queries (`OR`,
+  phrases, exclusions, `--double`, punctuation-only tokens, hyphenated
+  codes). This binds the Python grouping to Postgres' own parse.
+- **Plan pins**, in the style of `test_searcher_sort_order_plan.py`: the
+  date walk with an attachment predicate keeps an `InitPlan` for the array
+  and no per-row `SubPlan` over `attachment_chunks`, with the `EXISTS` form
+  as the negative control; the migration's index is used by arm 5.
+- **Eval**: `run_attachment_eval.py` gains exact-code queries (a code that
+  occurs only in an attachment must rank first).
+
+## Open decisions
+
+1. **Words split between the body and an attachment, or between two
+   attachments of one mail, still do not match.** Each of the body, the
+   file names and each document must hold all the required words by itself.
+   That is what "per document" gives, and the same rule file names follow
+   since #426. Say if a per-message match is wanted instead; it is a larger
+   design.
+2. **The date-sorted search shows no snippet**, so a message found only by
+   its PDF's text gives no hint why it matched (the opt-in `attachments`
+   field lists its files). Out of scope here unless wanted.
+
+## Costs to accept
+
+- Common-word queries get slower on the date walk and with exclusions: tens
+  of milliseconds on the DGX where they took under ten (tables above), and
+  an estimated three times that on the Mac. Rare words and codes stay under
+  a millisecond.
+- Every ranked search runs one more arm (0.2–13 ms for ordinary words).
+- With no chunking limit, a very large text attachment (a 50 MB CSV is
+  admitted by `extractor_max_blob_bytes`) produces tens of thousands of
+  chunks to embed and index. The setting is the way back.
+- Arm 1's combined shape was **not measured**; its two parts were.
+
+## Left to the builder
+
+- The exact arm 1 and arm 5 SQL, and arm 1's score for an attachment-only
+  hit, provided each half stays index-driven (measure both on a scratch
+  copy before merging; budget: within 2x of the "reduce time" column above).
+- Whether arm 5 reuses `arm4_fanout_cap` and
+  `arm4_chunk_prefetch_multiplier` under their current names or the settings
+  are renamed.
+- Measuring all of the above on the Mac archive before deploying there.

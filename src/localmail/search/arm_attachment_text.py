@@ -35,7 +35,9 @@ from typing import Any
 import psycopg
 
 from localmail.config import SearchConfig
-from localmail.search.arms import _message_where, build_lexical_tsquery
+from localmail.search.arms import (
+    PREPARE_RETRIEVAL, _message_where, build_lexical_tsquery,
+)
 from localmail.search.attachment_text_match import carries_document_sql
 from localmail.search.query import ParsedQuery
 from localmail.search.searcher import ArmHit
@@ -105,7 +107,7 @@ def arm_bm25_attachment_chunks(
         return []
     sql, params = attachment_chunks_arm_sql(parsed, cfg, limit)
     with conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     return [
         ArmHit(message_id=mid, chunk_id=cid, chunk_table="attachment_chunks",

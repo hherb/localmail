@@ -861,7 +861,9 @@ class Searcher:
         """
         # Lazy, like the arms: both modules import this one.
         from localmail.search import attachment_hits
-        from localmail.search.arms import _message_where, message_text_match_sql
+        from localmail.search.arms import (
+            PREPARE_RETRIEVAL, _message_where, message_text_match_sql,
+        )
 
         where_extra, where_params = _message_where(parsed)
         match_params: list[Any] = []
@@ -888,7 +890,8 @@ class Searcher:
             )
             with conn.cursor() as cur:
                 cur.execute(sql, [*match_params, *cursor_params,
-                                  *where_params, limit])
+                                  *where_params, limit],
+                            prepare=PREPARE_RETRIEVAL)
                 return list(cur.fetchall())
 
         cursor_sql: str = ""

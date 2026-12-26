@@ -34,6 +34,13 @@ from localmail.search.searcher import ArmHit
 #: arm 4 multiplies it again, so the wish can pass this (#426 review).
 HNSW_EF_SEARCH_MAX = 1000
 
+#: Retrieval statements are planned for the words they carry, never prepared.
+#: psycopg prepares a statement after its fifth run on a connection, and
+#: Postgres then moves it to a generic plan, which cannot know how common a
+#: word is. Measured on the DGX archive (#475): the date walk for a two-word
+#: query took 150 ms for ten runs and 7 s from the eleventh.
+PREPARE_RETRIEVAL = False
+
 
 def _ef_search(cfg: SearchConfig, wanted: int) -> int:
     # shortcut: past the ceiling HNSW may return fewer than `wanted`
@@ -279,7 +286,7 @@ def arm_bm25_messages(
     """
     params.append(limit)
     with conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     hits: list[ArmHit] = []
     for mid, score, in_message, chunk_id, rank in rows:
@@ -329,7 +336,7 @@ def arm_bm25_chunks(
     """
     params: list[Any] = [*tsq_params, *tsq_params, *where_params, limit]
     with conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     return [
         ArmHit(message_id=mid, chunk_id=cid, chunk_table="message_chunks",
@@ -369,7 +376,7 @@ def arm_vector_chunks(
         # are non-autocommit by default; if you ever wrap this call in an
         # autocommit context, the SET silently has no effect.
         cur.execute(f"SET LOCAL hnsw.ef_search = {ef}")
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     return [
         ArmHit(message_id=mid, chunk_id=cid, chunk_table="message_chunks",
@@ -465,7 +472,7 @@ def arm_vector_attachment_chunks(
     ef = _ef_search(cfg, chunk_limit)
     with conn.cursor() as cur:
         cur.execute(f"SET LOCAL hnsw.ef_search = {ef}")
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
 
     out: list[ArmHit] = []

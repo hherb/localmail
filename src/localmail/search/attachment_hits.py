@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import psycopg
 
-from localmail.search.arms import build_lexical_tsquery
+from localmail.search.arms import PREPARE_RETRIEVAL, build_lexical_tsquery
 from localmail.search.attachment_names import names_match_sql
 from localmail.search.attachment_text_match import ranked_documents_sql
 from localmail.search.query import ParsedQuery
@@ -100,7 +100,8 @@ def fetch_attachment_only_matches(
         return {}
     entries_sql, entries_params = _candidate_entries_sql(parsed)
     with conn.cursor() as cur:
-        cur.execute(entries_sql, [message_ids, *entries_params])
+        cur.execute(entries_sql, [message_ids, *entries_params],
+                    prepare=PREPARE_RETRIEVAL)
         entries = [(int(mid), bytes.fromhex(sha_hex), filename)
                    for mid, sha_hex, filename in cur.fetchall()]
         if not entries:
@@ -113,7 +114,7 @@ def fetch_attachment_only_matches(
             "SELECT d.sha256, d.score, d.chunk_id, c.text"
             f" FROM ({ranked[0]}) d"
             " JOIN attachment_chunks c ON c.id = d.chunk_id",
-            ranked[1])
+            ranked[1], prepare=PREPARE_RETRIEVAL)
         documents = {bytes(sha): (float(score), int(chunk_id), text)
                      for sha, score, chunk_id, text in cur.fetchall()}
 

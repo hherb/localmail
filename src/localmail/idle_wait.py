@@ -11,14 +11,14 @@ inherit:
   all of the default `shutdown_grace_seconds`. So the wait is cut into checks
   of `STOP_POLL_SECONDS`.
 * It swallows the EOF of a connection the server closed and returns `[]` at
-  once. Taken for a quiet wait, that made the loop spin (~230,000 rounds a
-  second, each with a heartbeat write) until the next renewal, with nothing
-  logged and no new mail noticed. So an empty answer that comes before its time
-  is reported as `ended_early`.
+  once. Taken for a quiet wait, that made the loop spin without a pause, writing
+  a heartbeat each round, until the next renewal, with nothing logged and no new
+  mail noticed. So an empty answer that comes before its time is reported as
+  `ended_early`.
 
 `ended_early` is not proof of a dead connection: over TLS a record carrying no
 application data wakes the socket too. The caller answers it by renewing the
-IDLE, which raises on a dead connection and costs one round trip on a live one.
+IDLE, which raises on a dead connection and costs one INBOX sync on a live one.
 """
 
 from __future__ import annotations
@@ -29,10 +29,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-# Longest the IDLE thread goes without looking at its stop event.
+# Longest an IDLE wait goes without looking at the stop event.
 STOP_POLL_SECONDS = 1.0
 # How much sooner than asked an empty check may end and still count as a full
-# wait. Covers imapclient truncating its timeout to whole milliseconds.
+# wait: a margin for clock and timer rounding.
 EARLY_RETURN_SLACK_SECONDS = 0.05
 
 

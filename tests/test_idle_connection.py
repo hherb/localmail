@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Horst Herb
 
-"""One IDLE step over a real `IMAPClient` and a real socket.
+"""The IDLE loop, mostly over a real `IMAPClient` and a real socket.
 
-`FakeIMAPClient` cannot show either defect pinned here, because both are in how
-imapclient waits: `idle_check` blocks for its whole timeout whatever the stop
+`FakeIMAPClient` cannot show the first two defects pinned here, because both
+are in how imapclient waits: `idle_check` blocks for its whole timeout whatever the stop
 event says, and it swallows the EOF of a closed connection and returns `[]`.
 """
 
@@ -21,7 +21,15 @@ import pytest
 from imapclient import IMAPClient
 
 from localmail import idle as idle_mod
-from localmail.idle import HEARTBEAT_SECONDS, _idle_step
+from localmail.config import DaemonConfig
+from localmail.idle import (
+    HEARTBEAT_SECONDS,
+    MAX_BACKOFF_SECONDS,
+    STOP_REPLY_SECONDS,
+    _idle_step,
+    _one_inbox_session,
+    run_inbox_idle_loop,
+)
 
 CLIENT_TIMEOUT_S = 5.0
 STOP_AFTER_S = 0.2
@@ -33,8 +41,12 @@ FAR_RENEWAL_S = 600.0
 class _Server:
     """Just enough IMAP to log in and IDLE."""
 
-    def __init__(self, *, drop_after_idle: bool = False, late: bytes = b"") -> None:
+    def __init__(
+        self, *, drop_after_idle: bool = False, late: bytes = b"",
+        ignore_done: bool = False,
+    ) -> None:
         self._drop = drop_after_idle
+        self._ignore_done = ignore_done
         self._late = late  # sent with the reply to DONE
         self.idles = 0
         self._sock = socket.create_server(("127.0.0.1", 0))
@@ -70,6 +82,9 @@ class _Server:
                         conn.shutdown(socket.SHUT_RDWR)
                         return
                     stream.readline()  # DONE
+                    if self._ignore_done:
+                        stream.readline()  # until the client hangs up
+                        return
                     if self._late:
                         send(self._late)
                 send(tag + b" OK done")
@@ -102,7 +117,8 @@ def connect(monkeypatch) -> Iterator:
 def _ctx() -> SimpleNamespace:
     return SimpleNamespace(
         pool=None, account_id=1, stop=threading.Event(),
-        idle_renew_seconds=FAR_RENEWAL_S,
+        idle_renew_seconds=FAR_RENEWAL_S, account=SimpleNamespace(name="acct"),
+        ssl=False, gmail_client_secrets=None, imap_timeout_s=CLIENT_TIMEOUT_S,
     )
 
 
@@ -128,13 +144,153 @@ def test_a_connection_the_server_closed_raises_instead_of_spinning(connect) -> N
         _idle_step(_ctx(), client, 1, time.monotonic() + FAR_RENEWAL_S)
 
 
-def test_mail_announced_with_the_reply_to_done_is_synced(connect, monkeypatch) -> None:
+@pytest.fixture
+def synced(monkeypatch) -> list[int]:
+    accounts: list[int] = []
+    monkeypatch.setattr(
+        idle_mod, "_sync_inbox", lambda ctx, imap, aid: accounts.append(aid)
+    )
+    return accounts
+
+
+def test_mail_announced_with_the_reply_to_done_is_synced(connect, synced) -> None:
     """A renewal ends the IDLE, and the server may announce mail as it does."""
-    synced: list[int] = []
-    monkeypatch.setattr(idle_mod, "_sync_inbox", lambda ctx, imap, aid: synced.append(aid))
     server, client = connect(late=b"* 1 EXISTS")
 
     _idle_step(_ctx(), client, 7, time.monotonic())  # renewal due
 
     assert synced == [7]
     assert server.idles == 2
+
+
+def test_a_renewal_syncs_mail_nobody_announced(connect, synced) -> None:
+    """imapclient discards an EXISTS that arrives in the reply to a command of
+    the previous sync, and polling skips INBOX, so nothing else would fetch it."""
+    server, client = connect()
+
+    _idle_step(_ctx(), client, 7, time.monotonic())  # renewal due
+
+    assert synced == [7]
+    assert server.idles == 2
+
+
+class _WokenForNothing:
+    """A live connection whose socket wakes with no IDLE response in it, as a
+    TLS record without application data does."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def idle_check(self, timeout: float) -> list:  # noqa: ARG002
+        return []
+
+    def idle_done(self) -> tuple[bytes, list]:
+        self.calls.append("done")
+        return b"", []
+
+    def idle(self) -> None:
+        self.calls.append("idle")
+
+
+def test_an_early_wake_on_a_live_connection_renews_it(connect, synced) -> None:
+    imap = _WokenForNothing()
+    before = time.monotonic()
+
+    renew_at = _idle_step(_ctx(), imap, 1, before + 1.0)
+
+    assert imap.calls == ["done", "idle"]
+    assert renew_at >= before + FAR_RENEWAL_S
+
+
+def test_a_stop_with_mail_pending_does_not_start_a_sync(connect, synced) -> None:
+    ctx = _ctx()
+
+    class _StopsWithMail(_WokenForNothing):
+        def idle_check(self, timeout: float) -> list:  # noqa: ARG002
+            ctx.stop.set()
+            return [(1, b"EXISTS")]
+
+    imap = _StopsWithMail()
+    _idle_step(ctx, imap, 1, time.monotonic() + FAR_RENEWAL_S)
+
+    assert imap.calls == []
+    assert synced == []
+
+
+def test_a_stop_does_not_wait_out_a_server_that_ignores_done(
+    connect, synced, monkeypatch, caplog,
+) -> None:
+    """The final DONE was bounded by `imap_timeout_s`, twice the shutdown grace."""
+    monkeypatch.setattr(idle_mod, "STOP_REPLY_SECONDS", 0.2)
+    monkeypatch.setattr(idle_mod, "_ensure_inbox_row", lambda ctx: (1, None))
+    _server, client = connect(ignore_done=True)
+    monkeypatch.setattr(client, "select_folder", lambda name: {})
+    monkeypatch.setattr(client, "idle", lambda: None)  # `connect` already did
+    monkeypatch.setattr(
+        idle_mod, "open_connection", lambda *a, **k: contextlib.nullcontext(client)
+    )
+    ctx = _ctx()
+    ctx.stop.set()
+    started = time.monotonic()
+
+    _one_inbox_session(ctx)
+
+    assert time.monotonic() - started < CLIENT_TIMEOUT_S / 2
+    assert "acct" in caplog.text
+
+
+def test_the_final_done_fits_well_inside_the_shutdown_grace() -> None:
+    assert STOP_REPLY_SECONDS <= DaemonConfig().shutdown_grace_seconds / 3
+
+
+# --- reconnecting ------------------------------------------------------------
+
+
+class _RecordingStop:
+    """A stop event that notes each backoff and sets itself after `rounds`."""
+
+    def __init__(self, rounds: int) -> None:
+        self.waits: list[float] = []
+        self._rounds = rounds
+
+    def is_set(self) -> bool:
+        return len(self.waits) >= self._rounds
+
+    def wait(self, timeout: float) -> bool:
+        self.waits.append(timeout)
+        return self.is_set()
+
+
+def _backoffs(monkeypatch, *session_seconds: float) -> list[float]:
+    """Waits between sessions that each last so long, then crash."""
+    now = 1000.0
+    durations = iter(session_seconds)
+
+    def session(ctx) -> None:
+        nonlocal now
+        held = next(durations, None)
+        if held is None:  # not an Exception, so the loop cannot swallow it
+            pytest.fail("reconnected without waiting")
+        now += held
+        raise OSError("dropped")
+
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(idle_mod, "_one_inbox_session", session)
+    monkeypatch.setattr(idle_mod, "time", SimpleNamespace(monotonic=lambda: now))
+    ctx = _ctx()
+    ctx.stop = _RecordingStop(len(session_seconds))
+    run_inbox_idle_loop(ctx)
+    return ctx.stop.waits
+
+
+def test_a_connection_that_keeps_failing_is_retried_more_and_more_slowly(
+    monkeypatch,
+) -> None:
+    assert _backoffs(monkeypatch, *[0.0] * 8) == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+def test_a_session_that_held_starts_the_backoff_over(monkeypatch) -> None:
+    """Without this, INBOX waited a minute after every drop from the seventh
+    in the daemon's life on, however healthy it had been in between."""
+    held = MAX_BACKOFF_SECONDS + 1
+    assert _backoffs(monkeypatch, 0.0, 0.0, 0.0, held, 0.0) == [1, 2, 4, 1, 2]

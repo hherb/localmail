@@ -5,7 +5,9 @@
 >
 > **One open PR: #478** on `fix/daemon-stop-latency`, based on `main` at
 > `767496f`: the IDLE wait hears a stop and no longer spins on a dropped
-> connection, **and this handoff**. No migration, no config change.
+> connection, INBOX mail announced at a bad moment is no longer missed, **and
+> this handoff**. Reviewed, and the findings fixed. No migration, no config
+> change.
 >
 > **The DGX runs `767496f`** with `0040` applied (deployed before this session
 > started; checked here). **The Mac does not**: it still needs #476 and #477
@@ -13,7 +15,7 @@
 >
 > **Session 106 ran on the DGX**, in a worktree with its own venv.
 >
-> **Open issues: 20.** **Open Dependabot alerts: 4** (#71, #242, #243,
+> **Open issues: 22** (#479 and #480 filed from #478's review). **Open Dependabot alerts: 4** (#71, #242, #243,
 > #245), each left open for a reason recorded in CLAUDE.md's December round.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
@@ -55,22 +57,35 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 | SHA | What |
 |---|---|
-| `88bfadc` | The IDLE wait hears a stop; a dropped connection renews instead of spinning; the shutdown warning names threads |
-| next | this handoff |
+| `88bfadc` | The IDLE wait hears a stop; a dropped connection is reopened instead of spinning; the shutdown warning names threads |
+| `f0eb6f7` | this handoff |
+| next | the review's fixes, and this handoff updated |
 
 - **Stop latency:** a stop took 30 s minus the time already waited (27.4 s
-  worst seen), 0.4 s now. Every account respawn paid it too.
+  for a stop 3 s into a wait), 0.4 s now. Every account respawn paid it too.
 - **The spin:** a server that closed the connection without a BYE made the
-  loop go round ~230,000 times a second with a heartbeat write each, until the
+  loop go round without a pause, writing a heartbeat each time, until the
   next renewal (up to 10 min), logging nothing. Not known to have happened on
   either host; it would show as a busy CPU and no log line.
-- **Verification (DGX):** full suite `4950 passed, 2 skipped`; ten mutations
-  each fail a test; checked read-only against Gmail over TLS. mypy: only the
-  known `imap_client.py:40`. Not reviewed by a second reader. Nothing run on
-  the Mac.
+- **Fixed from the review** (all but the last predate the PR):
+  - INBOX is synced at every IDLE renewal. Mail announced in the reply to a
+    sync command was missed until the next notification.
+  - The reconnect backoff starts over after a session that held over 60 s.
+    From the seventh drop in a daemon's life every reconnect waited 60 s.
+  - On a stop the closing DONE and LOGOUT wait 5 s each, not 60 s.
+  - Tearing down one account warns about a stuck thread (it logged "stopped
+    workers"), and the later shutdown warning names it too.
+  - Wrong statements in the comments, README, manual and this file.
+- **Filed, not fixed:** #479 (`sync_mailbox` ignores a stop), #480 (the
+  server's BYE reason is discarded).
+- **Verification (DGX):** full suite `4960 passed, 2 skipped`; every mutation tried on the
+  new tests fails one. mypy: only the known `imap_client.py:40`. The first
+  commit was checked read-only against Gmail over TLS; the review's fixes were
+  not. Nothing run on the Mac.
 - **Not explained:** both DGX stops on 2026-12-26 went *past* 30 s. The IDLE
   wait plus Gmail's 0.7 s logout can do that only in a narrow window. Poll
-  passes were ruled out (about 2.5 s every 5 min). The old warning named no thread.
+  passes were ruled out (about 2.5 s every 5 min). An unanswered DONE (bounded
+  now) or a long INBOX sync (#479) could do it. The old warning named no thread.
 
 ## What's next
 
@@ -160,7 +175,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 None by you. Mine, made while building:
 1. An IDLE check that ends early **renews** the IDLE instead of being treated
-   as a dead connection. Cost: one round trip when a live connection does it.
+   as a dead connection. Cost: one INBOX sync when a live connection does it.
    None was seen in a 30 s Gmail wait.
 2. The stop check interval (1 s) is a **constant**, not a config key.
 3. `FakeIMAPClient.idle_check` now waits out its timeout, as the real one does.
@@ -310,7 +325,7 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #478: 4950 + 2 skipped (session 106); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #478: 4960 + 2 skipped (session 106); Mac 4784 (session 102)
 # Faster (2:13 against ~5 min): split tests/test_*.py into 4 lists and run 4
 # pytest processes at once, each with its OWN database in LOCALMAIL_TEST_DSN
 # (create database localmail_shard_N; drop them afterwards). Never two on one.

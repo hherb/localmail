@@ -894,7 +894,7 @@ src/localmail/
   worker.py         # WorkerContext shared by daemon threads
   idle.py           # run_inbox_idle_loop, _one_inbox_session, _idle_step
   idle_wait.py      # wait_for_idle — an IDLE wait that hears a stop and
-                    #   reports a check that ended early (closed connection)
+                    #   reports a check that ended early (e.g. a closed connection)
   poller.py         # run_poll_loop, _one_poll_pass
   daemon.py         # Daemon class: signal handling, per-account thread spawn,
                     #   reconcile loop (hot reload) + daemon_commands drain
@@ -1348,24 +1348,39 @@ flag-based denial — it survives provider locales (`[Gmail]/Bin` vs `Trash`).
     `shutdown_grace_seconds` of the same 30. The wait is cut into
     `STOP_POLL_SECONDS` (1 s) checks.
   - **It swallows EOF and returns `[]` at once.** A server that closed the
-    connection without a BYE made the loop spin, 230,000 rounds a second with
-    a heartbeat write each, until the next renewal (up to 10 min): nothing
-    logged, no new INBOX mail noticed. An empty answer more than
+    connection without a BYE made the loop spin without a pause, writing a
+    heartbeat each round (~200,000 rounds a second with that write stubbed
+    out; the real rate was not measured), until the next renewal (up to
+    10 min): nothing logged, no new INBOX mail noticed. An empty answer more than
     `EARLY_RETURN_SLACK_SECONDS` early is `ended_early`, and `_idle_step`
     answers it by **renewing**: `idle_done()` raises on a dead connection (the
-    caller reconnects) and costs one round trip on a live one. It is not
+    caller reconnects) and costs one INBOX sync on a live one. It is not
     treated as proof of a dead connection, because a TLS record with no
     application data wakes the socket too.
-  - **`idle_done()`'s own responses are read now.** Mail announced with the
-    reply to `DONE` was dropped at every renewal, until the next notification.
+  - **Every re-issue of IDLE syncs INBOX first, announced mail or not.** The
+    loop used to sync only on a notification from `idle_check`, which lost two
+    kinds: mail announced with the reply to `DONE`, and mail announced in the
+    reply to a command of the previous sync (imapclient discards that EXISTS).
+    The poll thread skips INBOX, so such mail waited for the next
+    notification. A renewal (10 min) now bounds it, at one SELECT + SEARCH.
+  - **The reconnect backoff starts over after a session that held for more
+    than `MAX_BACKOFF_SECONDS` (60).** The old reset ran only when a session
+    *returned*, i.e. on a stop, so from the seventh drop of a daemon's life on
+    every reconnect waited 60 s. A session that drops at once still backs off.
+  - **On a stop the closing DONE and LOGOUT get `STOP_REPLY_SECONDS` (5) each,
+    not `imap_timeout_s`** (60, twice the shutdown grace), and a missing reply
+    is one WARNING. A server or path that went silent held the stop that long.
   - `FakeIMAPClient.idle_check` waits out its timeout like the real one; a test
     keeps it short by patching `idle.HEARTBEAT_SECONDS`.
   - **The shutdown warning names the threads still running**
-    (`shutdown_budget.unfinished_names`) and is silent when all finished. Two
-    DGX stops on 2026-12-26 overran 30 s. The IDLE wait plus Gmail's 0.7 s
-    logout can do that only in a narrow window, and the old line named no
-    thread, so whether something else was stuck is **not known**. The next
-    such line says.
+    (`shutdown_budget.unfinished_names`) and is silent when all finished.
+    `_teardown_account` uses it too (it logged "stopped workers" whatever
+    happened) and keeps the stuck threads in `_overrun_threads`, so the
+    shutdown warning can name them later.
+  - **Two DGX stops on 2026-12-26 overran 30 s, and why is not known.** The
+    old line named no thread. Candidates: an unanswered `DONE` (bounded now)
+    and `sync_mailbox`, which never reads the stop event (#479). The next such
+    line names the thread.
 
   **The pool's connections carry the fresh-connect bounds too (#414).**
   `Daemon._connect` applied `connect_timeout`, `tcp_user_timeout` and
@@ -6852,9 +6867,9 @@ for the full design.
     attachment and in no message were all found; the date page returned exactly
     the carrying messages, the ranked page had one at 1 (six times), 2 (three
     times) and 5 (once). What ranked above it was not looked at.
-  - **A code joined to other text by punctuation is not found.** `simple` reads
-    `invoices/AB1234`, `AB1234.5` or `AB1234@…` as one path, host or number
-    token, so 71 of 849 sampled code occurrences (8%) do not match their own
+  - **A code joined to other text by `/`, `.`, `:` or `@` is not found.**
+    `simple` reads `invoices/AB1234`, `AB1234.5` or `AB1234@…` as one path,
+    host or number token, so 71 of 849 sampled code occurrences (8%) do not match their own
     chunk. `attachment_names` indexes file names twice for this reason (as
     written, and split on punctuation); attachment text and message bodies
     (`fts_v2`) do not. Doing it here means another generated column and

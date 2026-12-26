@@ -120,6 +120,8 @@ class Daemon:
         )
         self._account_threads: dict[int, AccountThreads] = {}
         self._worker_threads: list[threading.Thread] = []
+        # Threads of torn-down accounts that outlived their join.
+        self._overrun_threads: list[threading.Thread] = []
         self._current_max_size = resolved_max_size
         self._embedding_backend_factory = embedding_backend_factory
         self._started = False
@@ -218,10 +220,21 @@ class Daemon:
             return
         bundle.stop_event.set()
         grace = self.cfg.daemon.shutdown_grace_seconds
-        bundle.idle_thread.join(timeout=grace)
-        bundle.poll_thread.join(timeout=grace)
+        threads = [bundle.idle_thread, bundle.poll_thread]
+        for thread in threads:
+            thread.join(timeout=grace)
         self._clear_account_heartbeats(account_id)
-        log.info("stopped workers for account_id=%s", account_id)
+        self._overrun_threads = [
+            t for t in self._overrun_threads + threads if t.is_alive()
+        ]
+        unfinished = unfinished_names(threads)
+        if unfinished:
+            log.warning(
+                "workers for account_id=%s did not stop within %.1fs each; "
+                "still running: %s", account_id, grace, ", ".join(unfinished),
+            )
+        else:
+            log.info("stopped workers for account_id=%s", account_id)
 
     def _clear_account_heartbeats(self, account_id: int) -> None:
         """Drop the torn-down account's idle/poll heartbeat rows so a paused or
@@ -586,7 +599,7 @@ class Daemon:
         threads: list[threading.Thread] = [
             t for b in bundles for t in (b.idle_thread, b.poll_thread)
         ]
-        threads += self._worker_threads
+        threads += self._worker_threads + self._overrun_threads
         if listener is not None:
             threads.append(listener)
 

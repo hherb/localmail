@@ -34,6 +34,7 @@ Top-level rather than under `serve/` because both a serve-side module
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Callable, Protocol, Sequence
 
@@ -83,20 +84,11 @@ class Joinable(Protocol):
     def join(self, timeout: float | None = None) -> None: ...
 
 
-class NamedWorker(Protocol):
-    """A `threading.Thread`-shaped worker that can say whether it is done."""
+def unfinished_names(threads: Sequence[threading.Thread]) -> list[str]:
+    """Names of the threads still running, for the caller's warning.
 
-    name: str
-
-    def is_alive(self) -> bool: ...
-
-
-def unfinished_names(threads: Sequence[NamedWorker]) -> list[str]:
-    """Names of the workers still running, for the caller's warning.
-
-    Asked after `wind_down_threads`, rather than inferred from an empty budget:
-    a worker can finish on the last join, and "some worker threads" does not
-    say which one to look at.
+    Asked after the joins, rather than inferred from an empty budget: a thread
+    can finish on the last join.
     """
     return [t.name for t in threads if t.is_alive()]
 
@@ -107,7 +99,7 @@ def wind_down_threads(
     threads: Sequence[Joinable],
     grace_seconds: float,
     clock: Callable[[], float] = time.monotonic,
-) -> float:
+) -> None:
     """Signal every worker, then join them all against ONE deadline (#221 A).
 
     Setting every stop event *before* the first join is the load-bearing part.
@@ -121,7 +113,7 @@ def wind_down_threads(
 
     Signalled up-front the workers wind down concurrently, so the budget bounds
     the *slowest* one instead of their sum and `shutdown_grace_seconds` means
-    what its name says. Returns the unspent remainder.
+    what its name says.
 
     `clock` is injected so the budget arithmetic is unit-testable without
     sleeping.
@@ -131,4 +123,3 @@ def wind_down_threads(
     deadline = clock() + grace_seconds
     for thread in threads:
         thread.join(timeout=remaining_seconds(deadline=deadline, now=clock()))
-    return remaining_seconds(deadline=deadline, now=clock())

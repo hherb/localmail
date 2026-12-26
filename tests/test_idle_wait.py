@@ -21,6 +21,8 @@ from localmail.idle_wait import (
 )
 
 EXISTS = (1, b"EXISTS")
+# A broken wait_for_idle can loop for ever on a clock that stands still.
+MAX_CHECKS = 1000
 
 
 class _Clock:
@@ -42,6 +44,7 @@ class _Imap:
 
     def idle_check(self, timeout: float) -> list:
         self.timeouts.append(timeout)
+        assert len(self.timeouts) <= MAX_CHECKS, "wait_for_idle does not end"
         self._clock.now += self._takes(timeout)
         return self._on_check(len(self.timeouts))
 
@@ -56,6 +59,11 @@ def test_a_quiet_wait_lasts_the_whole_timeout_in_short_checks() -> None:
     assert not wait.ended_early
     assert clock.now == pytest.approx(130.0)
     assert max(imap.timeouts) <= STOP_POLL_SECONDS
+
+
+def test_the_stop_check_is_short() -> None:
+    """A literal: every other assertion here compares the constant with itself."""
+    assert STOP_POLL_SECONDS <= 2.0
 
 
 def test_a_stop_is_noticed_after_at_most_one_check() -> None:
@@ -98,7 +106,7 @@ def test_an_empty_answer_before_the_timeout_is_reported_not_retried() -> None:
 
 
 def test_a_check_ending_a_hair_early_is_not_an_early_return() -> None:
-    """imapclient truncates its timeout to whole milliseconds."""
+    """Clocks and timers round; that alone must not renew the IDLE."""
     clock = _Clock()
     imap = _Imap(clock, takes=lambda t: max(t - EARLY_RETURN_SLACK_SECONDS / 2, 0.01))
 

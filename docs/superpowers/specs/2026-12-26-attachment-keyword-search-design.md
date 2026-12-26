@@ -1,7 +1,8 @@
 # Keyword search over attachment text (#475)
 
-**Status:** draft for operator review, 2026-12-26. Nothing is built. Three
-rulings are in (below); two questions are open, in "Open decisions".
+**Status:** approved by the operator on 2026-12-26 (session 105), with five
+rulings (below). The implementation plan is
+`docs/superpowers/plans/2026-12-26-attachment-keyword-search.md`.
 
 ## Problem
 
@@ -30,6 +31,11 @@ serial number) is often in the attached document and nowhere else.
 3. **The chunker's 1,000,000 character cut goes by default; the setting
    stays.** Documents already cut are re-chunked through the migration
    (section 4). This also means such a document is embedded whole.
+4. **Per document stays.** Words split between the body and an attachment,
+   or between two attachments of one mail, do not match.
+5. **A date-sorted hit found only by an attachment's text carries a
+   snippet** from its matching chunk (section 3a). This was "out of scope"
+   in the draft.
 
 ## What was measured
 
@@ -225,9 +231,43 @@ whole inside some chunk. A cut can leave a word fragment at a chunk's edge
     chunks is treated the same way today (arm 1 yes, arm 2 no), so this is
     what "the same as a body match" gives.
 
+  - **One hit per message, its best chunk** (my call, made while planning).
+    Arms 2 and 4 return one hit per chunk, and `rrf_fuse` adds every hit's
+    contribution, so a long document with fifty matching chunks would cast
+    fifty votes and fill the arm's budget by itself. Ruling 2 asks for two
+    votes, so arm 5 casts one.
+
 Hydration, snippets, `attachment_filename` and `matched_chunk_table` already
 handle an `attachment_chunks` hit (arm 4 produces them), so the wire shape
-does not change and `api_minor` stays 6.
+does not change.
+
+### 3a. The date walk's snippet for an attachment-only hit (ruling 5)
+
+The date walk returns no snippet. A hit that matched only through an
+attachment (not `fts_v2`, not the file names) now carries one, so the caller
+can see why it is there:
+
+- after the page is fetched, **one more statement** takes the page's message
+  ids, keeps those that do not match in body or names, and runs the ranked
+  per-document match over just the documents those messages carry
+  (`c.sha256 = ANY(…)`, served by `attachment_chunks_blob_idx`);
+- the hit gets the best chunk of its best matching document:
+  `snippet` (sized by `snippet_chars`, which until now sized nothing on this
+  walk), `snippet_source = "attachment"`, `attachment_filename` (the name
+  that message gives the document), `matched_chunk_id`, and
+  `matched_chunk_table = "attachment_chunks"` (so the wire's `matched_arms`
+  is `["attachment_chunks"]`);
+- every other date-sorted hit is unchanged: an empty snippet. A message that
+  matches in its body **and** in an attachment counts as a body match;
+- the statement is skipped on a blank-query walk and on an empty page.
+
+`sort_applied == "date"` therefore no longer implies an empty snippet.
+
+**`api_minor` becomes 7** (my call; the draft said it stays 6). The wire
+shape is unchanged, but an older server answers the same request 200
+without the attachment matches, so the counter is the only way a client can
+know a keyword search covered attachment text. That is the reason #419's
+syntax change took 4.
 
 ### 4. No size cap: chunk the whole document
 
@@ -274,17 +314,14 @@ So:
 - **Eval**: `run_attachment_eval.py` gains exact-code queries (a code that
   occurs only in an attachment must rank first).
 
-## Open decisions
+## Decided since the draft
 
-1. **Words split between the body and an attachment, or between two
-   attachments of one mail, still do not match.** Each of the body, the
-   file names and each document must hold all the required words by itself.
-   That is what "per document" gives, and the same rule file names follow
-   since #426. Say if a per-message match is wanted instead; it is a larger
-   design.
-2. **The date-sorted search shows no snippet**, so a message found only by
-   its PDF's text gives no hint why it matched (the opt-in `attachments`
-   field lists its files). Out of scope here unless wanted.
+1. Words split between the body and an attachment, or between two
+   attachments of one mail, do not match (ruling 4). Each of the body, the
+   file names and each document must hold all the required words by itself,
+   the rule file names follow since #426.
+2. The date-sorted search gives an attachment-only hit a snippet (ruling 5,
+   section 3a).
 
 ## Costs to accept
 

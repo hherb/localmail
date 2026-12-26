@@ -14,6 +14,9 @@ Gates:
       blobs produce a non-sentinel attachment_text row.
     - Gate B (retrieval quality): recall@20 >= 0.80, MRR@20 >= 0.50 on the
       query suite.
+    - Gate C (exact codes, #475): a code that occurs only inside one
+      attachment ranks that message first, and is its only hit under
+      sort=date.
 
 Also asserts no regression on Phase 1's run_recall_eval.py (run separately
 via that script's own entry-point).
@@ -202,6 +205,58 @@ def _gate_b(
     return per_lang_recall, per_lang_mrr
 
 
+def exact_code_failure(
+    code: str, *, relevant: str, ranked: list[str], dated: list[str],
+) -> str | None:
+    """Say why an exact-code query failed Gate C, or ``None`` if it passed.
+
+    Args:
+        code: The query, a code found only inside one attachment.
+        relevant: Subject of the message carrying that attachment.
+        ranked: Result subjects under the default sort, best first.
+        dated: Result subjects under ``sort="date"``.
+    """
+    if relevant not in ranked:
+        return f"{code}: {relevant!r} not in the ranked results"
+    position = ranked.index(relevant) + 1
+    if position != 1:
+        return f"{code}: {relevant!r} ranked {position}, not first"
+    if dated != [relevant]:
+        return f"{code}: sort=date returned {dated!r}, expected only {relevant!r}"
+    return None
+
+
+def _gate_c(
+    pool,
+    cfg: SearchConfig,
+    backend: FastEmbedBackend,
+    queries_path: Path,
+    k: int,
+) -> list[str]:
+    """Run Gate C: every exact-code query, under both sorts.
+
+    Returns one failure line per query that did not pass.
+    """
+    searcher = Searcher(
+        pool=pool, cfg=cfg, embeddings=backend, reranker=None, rewriter=None,
+    )
+    suite = json.loads(queries_path.read_text())
+    failures: list[str] = []
+    for q in suite["exact_code_queries"]:
+        ranked = searcher.search(q["query"], allowed_account_ids=None, page_size=k)
+        dated = searcher.search(
+            q["query"], allowed_account_ids=None, page_size=k, sort="date")
+        failure = exact_code_failure(
+            q["query"],
+            relevant=q["relevant_subject"],
+            ranked=[r.subject for r in ranked.results],
+            dated=[r.subject for r in dated.results],
+        )
+        if failure is not None:
+            failures.append(failure)
+    return failures
+
+
 def main() -> int:
     """Entry point for the Phase-2 acceptance harness.
 
@@ -311,6 +366,9 @@ def main() -> int:
                 per_lang_recall, per_lang_mrr = _gate_b(
                     pool, cfg, backend, args.queries, args.k
                 )
+                gate_c_failures = _gate_c(
+                    pool, cfg, backend, args.queries, args.k
+                )
             finally:
                 pool.close()
 
@@ -329,7 +387,12 @@ def main() -> int:
                     gate_b_failures.append(f"{lang}: recall={r:.3f}, MRR={m:.3f}")
                 print(f"{lang:<6} {len(recalls):>4} {r:>10.3f} {m:>8.3f}  {status}")
 
-            all_pass = gate_a_pass and not gate_b_failures
+            print(
+                "\nGate C (exact codes): "
+                + ("PASS" if not gate_c_failures else "FAIL")
+            )
+
+            all_pass = gate_a_pass and not gate_b_failures and not gate_c_failures
             if not all_pass:
                 print("\nFAILURES:", file=sys.stderr)
                 if not gate_a_pass:
@@ -339,6 +402,8 @@ def main() -> int:
                     )
                 for failure in gate_b_failures:
                     print(f"  - Gate B {failure}", file=sys.stderr)
+                for failure in gate_c_failures:
+                    print(f"  - Gate C {failure}", file=sys.stderr)
                 return 1
 
             print("\nAll Phase 2 acceptance gates PASS.")

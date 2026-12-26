@@ -15,6 +15,7 @@ from localmail.upgrade_estimate import (
     ESTIMATORS,
     EstimateResult,
     estimate_0006,
+    estimate_0040,
 )
 
 
@@ -381,3 +382,91 @@ def test_estimate_0006_pending_empty_chunks_still_warns(db_conn):
         "expected chunks-GIN cannot-be-projected warning when chunks empty: "
         f"{result.warnings!r}"
     )
+
+
+# ---- #475: migration 0040, the attachment-chunk full-text index ------------
+
+_REV_0040 = "0040_attachment_chunks_fts"
+
+
+def _seed_attachment_chunks(conn, count: int, text: str) -> None:
+    sha = b"\x40" * 32
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO attachment_blobs (sha256, path, mime_type, size_bytes)"
+            " VALUES (%s, 'p', 'application/pdf', 1)", (sha,))
+        for i in range(count):
+            cur.execute(
+                "INSERT INTO attachment_chunks (sha256, chunk_idx, text,"
+                " token_count) VALUES (%s, %s, %s, 1)", (sha, i, text))
+
+
+def test_estimators_registry_has_0040():
+    assert ESTIMATORS[_REV_0040] is estimate_0040
+
+
+def test_estimate_0040_pending_projects_from_the_chunk_text(db_conn):
+    _seed_attachment_chunks(db_conn, count=10, text="x" * 1000)
+    cfg = UpgradeEstimateConfig()
+
+    result = estimate_0040(db_conn, cfg, applied=False)
+
+    assert result.revision == _REV_0040
+    assert result.status == "pending"
+    fts = int(10 * 1000 * cfg.fts_v2_blowup_factor)
+    assert result.projected_bytes == {
+        "fts": fts,
+        "attachment_chunks_fts_idx": int(fts * cfg.gin_size_factor),
+    }
+    assert result.projected_duration_s > 0
+
+
+def test_estimate_0040_pending_duration_uses_config_rates(db_conn):
+    _seed_attachment_chunks(db_conn, count=10, text="x" * 1000)
+    fast = estimate_0040(db_conn, UpgradeEstimateConfig(), applied=False)
+    slow = estimate_0040(
+        db_conn,
+        UpgradeEstimateConfig(table_rewrite_mb_per_sec=1.0,
+                              gin_build_mb_per_sec=1.0),
+        applied=False,
+    )
+    assert slow.projected_duration_s > fast.projected_duration_s
+
+
+def test_estimate_0040_pending_with_no_chunks_projects_nothing(db_conn):
+    result = estimate_0040(db_conn, UpgradeEstimateConfig(), applied=False)
+    assert result.status == "pending"
+    assert result.projected_bytes == {"fts": 0, "attachment_chunks_fts_idx": 0}
+    assert result.projected_duration_s == 0.0
+
+
+def test_estimate_0040_applied_reports_the_index_size(db_conn):
+    _seed_attachment_chunks(db_conn, count=10, text="alpha beta gamma")
+    result = estimate_0040(db_conn, UpgradeEstimateConfig(), applied=True)
+    assert result.status == "applied"
+    assert result.projected_bytes == {}
+    assert result.current_bytes["attachment_chunks_fts_idx"] > 0
+
+
+def test_estimate_0040_applied_with_the_index_missing_warns(db_conn):
+    with db_conn.cursor() as cur:
+        cur.execute("SAVEPOINT before_drop_idx")
+        cur.execute("DROP INDEX attachment_chunks_fts_idx")
+        try:
+            result = estimate_0040(db_conn, UpgradeEstimateConfig(), applied=True)
+        finally:
+            cur.execute("ROLLBACK TO SAVEPOINT before_drop_idx")
+    assert result.current_bytes == {}
+    assert any("attachment_chunks_fts_idx missing" in w for w in result.warnings)
+
+
+def test_estimate_0040_not_applicable_without_the_table(db_conn):
+    with db_conn.cursor() as cur:
+        cur.execute("SAVEPOINT before_drop")
+        cur.execute("DROP TABLE attachment_chunks CASCADE")
+        try:
+            result = estimate_0040(db_conn, UpgradeEstimateConfig(), applied=False)
+        finally:
+            cur.execute("ROLLBACK TO SAVEPOINT before_drop")
+    assert result.status == "not_applicable"
+    assert any("attachment_chunks table not present" in w for w in result.warnings)

@@ -140,3 +140,13 @@ def test_api_minor_announces_the_attachment_name_filter_and_date_local(
     """An older server refuses both with a 400 (#426 items 4 and 5)."""
     body = _client(db_dsn).get("/v1/version").json()
     assert body["api_minor"] >= 6
+
+
+def test_api_minor_announces_keyword_search_over_attachment_text(
+    db_dsn: str,
+) -> None:
+    """An older server answers the same search 200 without the messages a
+    word in a PDF would have found (#475), so the version is the only way a
+    client can know a keyword search covered attachment text."""
+    body = _client(db_dsn).get("/v1/version").json()
+    assert body["api_minor"] >= 7

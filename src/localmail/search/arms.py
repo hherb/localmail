@@ -22,7 +22,13 @@ from localmail.search.attachment_names import (
     NAME_CONTAINS_SQL, NAMES_TSV_SQL, names_match_sql,
 )
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
+from localmail.search.attachment_text_match import (
+    carries_document_sql, carrying_messages_sql, message_exclusion_sql,
+    message_match_sql,
+    ranked_documents_sql,
+)
 from localmail.search.query import ParsedQuery, SearchFilters
+from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 from localmail.search.searcher import ArmHit
 
 #: pgvector's own ceiling on ``hnsw.ef_search``; a larger ``SET`` raises.
@@ -117,15 +123,19 @@ def _message_where(parsed: ParsedQuery) -> tuple[str, list[Any]]:
     Applied by every retrieval path, not left to the lexical tsquery: the
     vector arms match no words, ``arm_bm25_chunks`` negates per chunk, and an
     OR-ed ``--smart`` synonym bypasses the free text's ``!word`` (#419). The
-    exclusion reads ``fts_v2`` (subject, body, addresses) and the file
-    names, since both match a positive word (#426); a word that only an
-    attachment's extracted text contains does not exclude its message.
+    exclusion reads everything a positive word can match: ``fts_v2``
+    (subject, body, addresses), the file names (#426), and the extracted
+    text of the message's attachments (#475, any chunk of any of them).
     """
     sql, params = _filter_sql(parsed.filters)
     if parsed.excluded_text:
         sql += (" AND m.fts_v2 @@ websearch_to_tsquery('simple', %s)"
                 f" AND {NAMES_TSV_SQL} @@ websearch_to_tsquery('simple', %s)")
         params = [*params, parsed.excluded_text, parsed.excluded_text]
+    attachment_exclusion = message_exclusion_sql(parsed)
+    if attachment_exclusion is not None:
+        sql += f" AND {attachment_exclusion[0]}"
+        params = [*params, *attachment_exclusion[1]]
     return sql, params
 
 
@@ -157,6 +167,29 @@ def build_lexical_tsquery(
     return f"({inner})", [free_text, *expansion_terms]
 
 
+def message_text_match_sql(parsed: ParsedQuery) -> tuple[str, list[Any]]:
+    """The date walk's text match, a predicate on ``m``: the query matches
+    the message (``fts_v2``), its attachments' file names (#426), or the
+    extracted text of a document it carries (#475).
+
+    Three halves OR-ed, never one match over a concatenation, so each keeps
+    its own index. The price is the one ``attachment_names`` states: the
+    required words must all sit in one half (and, for attachment text, in
+    one document). The attachment half is absent for a query with no
+    positive term; see ``attachment_text_match``.
+    """
+    tsq_sql, tsq_params = build_lexical_tsquery(
+        parsed.free_text, parsed.expansion_terms
+    )
+    parts = [f"m.fts_v2 @@ {tsq_sql}", names_match_sql(tsq_sql)]
+    params: list[Any] = [*tsq_params, *tsq_params, *tsq_params]
+    attachment_match = message_match_sql(parsed)
+    if attachment_match is not None:
+        parts.append(attachment_match[0])
+        params.extend(attachment_match[1])
+    return "(" + " OR ".join(parts) + ")", params
+
+
 def arm_bm25_messages(
     conn: psycopg.Connection,
     parsed: ParsedQuery,
@@ -173,6 +206,16 @@ def arm_bm25_messages(
     two are ranked apart and summed, never concatenated: ``||`` re-checks
     the 1 MiB tsvector cap, so two halves that each fit could raise on
     every search matching that message.
+
+    And so does attachment *text* (#475), per document: a message carrying
+    a document that matches (``attachment_text_match``) is returned, and
+    the best such document's best chunk adds its ``ts_rank_cd`` at the
+    body's weight. This is the first of the two lexical votes an
+    attachment-only match gets; ``arm_bm25_attachment_chunks`` is the
+    second. The two halves are scored apart and summed per message, so
+    each keeps its index, and neither is cut before the sum: a per-half
+    limit would drop a message whose two halves together belong in the
+    top.
     """
     if not parsed.free_text.strip():
         return []
@@ -189,35 +232,74 @@ def arm_bm25_messages(
     # every row.
     max_w = max(raw)
     weights = [1.0] * len(raw) if max_w <= 0 else [w / max_w for w in raw]
+    body_weight = weights[_BODY_WEIGHT_INDEX]
     where_extra, where_params = _message_where(parsed)
     tsq_sql, tsq_params = build_lexical_tsquery(
         parsed.free_text, parsed.expansion_terms
     )
-    sql = f"""
-        WITH ranked AS (
+    # The message's own half: its text and its file names.
+    halves = [f"""
             SELECT m.id,
                    ts_rank_cd(%s::float4[], m.fts_v2, {tsq_sql})
                    + ts_rank_cd(%s::float4[], {NAMES_TSV_SQL}, {tsq_sql})
-                       AS score
+                       AS score,
+                   NULL::bigint AS chunk_id, TRUE AS in_message
             FROM messages m
             WHERE (m.fts_v2 @@ {tsq_sql} OR {names_match_sql(tsq_sql)})
-            {where_extra}
+            {where_extra}"""]
+    params: list[Any] = [weights, *tsq_params, weights, *tsq_params,
+                         *tsq_params, *tsq_params, *tsq_params,
+                         *where_params]
+    # The attachment half (#475): the best matching document each message
+    # carries, scored by its best chunk.
+    documents = ranked_documents_sql(parsed, weight=body_weight, among=None)
+    if documents is not None:
+        halves.append(f"""
+            SELECT id, score, chunk_id, FALSE AS in_message FROM (
+                SELECT DISTINCT ON (m.id) m.id, d.score, d.chunk_id
+                FROM ({documents[0]}) d
+                {carrying_messages_sql("d.sha256", alias="m", columns="m.id",
+                                       where_extra=where_extra)}
+                ORDER BY m.id, d.score DESC, d.chunk_id
+            ) best_document""")
+        params.extend([*documents[1], *where_params])
+    sql = f"""
+        WITH hits AS ({" UNION ALL ".join(halves)}
+        ),
+        ranked AS (
+            SELECT id, sum(score) AS score,
+                   bool_or(in_message) AS in_message,
+                   max(chunk_id) AS chunk_id
+            FROM hits
+            GROUP BY id
             ORDER BY score DESC
             LIMIT %s
         )
-        SELECT id, score, ROW_NUMBER() OVER (ORDER BY score DESC) FROM ranked
+        SELECT id, score, in_message, chunk_id,
+               ROW_NUMBER() OVER (ORDER BY score DESC) FROM ranked
     """
-    params: list[Any] = [weights, *tsq_params, weights, *tsq_params,
-                         *tsq_params, *tsq_params, *tsq_params,
-                         *where_params, limit]
+    params.append(limit)
     with conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
-    return [
-        ArmHit(message_id=mid, chunk_id=None, chunk_table="message",
-               arm_score=float(score), rank=int(rank))
-        for mid, score, rank in rows
-    ]
+    hits: list[ArmHit] = []
+    for mid, score, in_message, chunk_id, rank in rows:
+        # A message that matches in itself is a message hit, whatever its
+        # attachments add to the score. Only an attachment-only match
+        # reports its chunk, so its snippet shows why it is there.
+        attachment_only = not in_message and chunk_id is not None
+        hits.append(ArmHit(
+            message_id=mid,
+            chunk_id=chunk_id if attachment_only else None,
+            chunk_table="attachment_chunks" if attachment_only else "message",
+            arm_score=float(score), rank=int(rank),
+        ))
+    return hits
+
+
+#: Where the body's weight sits in arm 1's ``ts_rank_cd`` array, whose
+#: order is [D, C, B, A] = [to, body, from, subject].
+_BODY_WEIGHT_INDEX = 1
 
 
 def arm_bm25_chunks(
@@ -248,7 +330,7 @@ def arm_bm25_chunks(
     """
     params: list[Any] = [*tsq_params, *tsq_params, *where_params, limit]
     with conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     return [
         ArmHit(message_id=mid, chunk_id=cid, chunk_table="message_chunks",
@@ -288,7 +370,7 @@ def arm_vector_chunks(
         # are non-autocommit by default; if you ever wrap this call in an
         # autocommit context, the SET silently has no effect.
         cur.execute(f"SET LOCAL hnsw.ef_search = {ef}")
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
     return [
         ArmHit(message_id=mid, chunk_id=cid, chunk_table="message_chunks",
@@ -361,9 +443,7 @@ def arm_vector_attachment_chunks(
                )                                                AS rn
         FROM ranked_chunks rc
         JOIN messages m
-          ON m.attachments @> jsonb_build_array(
-                 jsonb_build_object('sha256', encode(rc.chunk_sha256, 'hex'))
-             )
+          ON {carries_document_sql("m", "rc.chunk_sha256")}
         WHERE TRUE
           {filter_sql}
     )
@@ -386,7 +466,7 @@ def arm_vector_attachment_chunks(
     ef = _ef_search(cfg, chunk_limit)
     with conn.cursor() as cur:
         cur.execute(f"SET LOCAL hnsw.ef_search = {ef}")
-        cur.execute(sql, params)
+        cur.execute(sql, params, prepare=PREPARE_RETRIEVAL)
         rows = cur.fetchall()
 
     out: list[ArmHit] = []

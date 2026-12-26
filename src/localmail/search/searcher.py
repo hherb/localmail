@@ -44,6 +44,9 @@ from localmail.search.pool_entry import PoolEntry
 from localmail.search.query import ParsedQuery, parse_query
 from localmail.search.relevance_order import date_key, finite_scores, relevance_key
 from localmail.search.reranker import Reranker
+from localmail.search.retrieval_plan import (
+    PREPARE_RETRIEVAL, apply_retrieval_settings,
+)
 from localmail.search.snippet_width import snippet_width_error
 from localmail.search.rewrite_status import (
     APPLIED,
@@ -805,10 +808,20 @@ class Searcher:
         page_size: int,
         keyset: KeysetCursor | None,
         order: SortOrder,
+        *,
+        snippet_width: int,
     ) -> tuple[list[SearchResult], KeysetCursor | None]:
         """Date-ordered keyset walk, ORDER BY COALESCE(internal_date,
         date_sent) per ``order`` (see ``date_keyset.DATE_ORDER_BY_SQL``).
         Returns (results, next_keyset_or_None).
+
+        **A hit carries a snippet only when an attachment alone matched**
+        (#475). This walk shows no snippet, but a message found by a word
+        in its PDF would then give no hint why it is on the page; such a
+        hit gets its matching chunk (``attachment_hits``), sized by
+        ``snippet_width``, with ``snippet_source="attachment"``, the file's
+        name and the chunk id. ``snippet_width`` is keyword-only with no
+        default for the reason ``_build_results``' is.
 
         **Two queries, not one, on a descending continuation** (#323).
         The dated predicate is a row comparison so Postgres composes it
@@ -839,7 +852,7 @@ class Searcher:
         keyspace, so the user can scroll back arbitrarily far.
 
         Uses the same ``messages.fts_v2`` column (plus attachment file
-        names, #426) and the shared
+        names, #426, and attachment text per document, #475) and the shared
         ``build_lexical_tsquery`` matcher as ``arm_bm25_messages`` so recall is
         identical for the lexical case — including ``--smart`` expansion terms,
         which OR into the FTS match here exactly as they do in the hybrid arms.
@@ -849,22 +862,20 @@ class Searcher:
         flow through ``_message_where`` either way — the exclusions again
         here so an OR-ed expansion term cannot bring an excluded word back.
         """
-        from localmail.search.arms import _message_where, build_lexical_tsquery
-        from localmail.search.attachment_names import names_match_sql
+        # Lazy, like the arms: both modules import this one.
+        from localmail.search import attachment_hits
+        from localmail.search.arms import _message_where, message_text_match_sql
 
+        apply_retrieval_settings(conn)
         where_extra, where_params = _message_where(parsed)
         match_params: list[Any] = []
         # One call decides both which branch runs and what the cursor
         # records, so the two cannot disagree (#326).
         walk = walk_for_text(parsed.free_text)
         if walk == "text":
-            tsq_sql, tsq_params = build_lexical_tsquery(
-                parsed.free_text, parsed.expansion_terms
-            )
-            # File names match as in arm 1 (#426).
-            match_clause = (f"(m.fts_v2 @@ {tsq_sql}"
-                            f" OR {names_match_sql(tsq_sql)})")
-            match_params.extend([*tsq_params, *tsq_params, *tsq_params])
+            # The message, its file names (#426) or the text of a document
+            # it carries (#475).
+            match_clause, match_params = message_text_match_sql(parsed)
         else:
             # No free text: the walk is over the whole (filtered) archive.
             # This is the branch that used to be _list_recent_messages, which
@@ -881,7 +892,8 @@ class Searcher:
             )
             with conn.cursor() as cur:
                 cur.execute(sql, [*match_params, *cursor_params,
-                                  *where_params, limit])
+                                  *where_params, limit],
+                            prepare=PREPARE_RETRIEVAL)
                 return list(cur.fetchall())
 
         cursor_sql: str = ""
@@ -902,19 +914,31 @@ class Searcher:
 
         has_more = len(rows) > page_size
         page_rows = rows[:page_size]
+        # Only a text walk has a match to explain, and only a page with
+        # hits has anyone to explain it to (#475).
+        attachment_only: dict[int, attachment_hits.AttachmentMatch] = {}
+        if walk == "text" and page_rows:
+            attachment_only = attachment_hits.fetch_attachment_only_matches(
+                conn, parsed, [int(row[0]) for row in page_rows])
+        terms = parsed.semantic_text.split()
         results: list[SearchResult] = []
         for rank, (mid, account_id, subject, from_addr, from_name,
                    date_sent, internal_date, has_attachments) in enumerate(
                        page_rows, start=1):
+            match = attachment_only.get(int(mid))
             results.append(SearchResult(
                 message_id=mid, account_id=account_id,
                 rank=rank, score=1.0 / rank, rrf_score=0.0,
                 subject=subject, from_addr=from_addr, from_name=from_name,
                 date_sent=date_sent, internal_date=internal_date,
-                snippet="", snippet_source="header",
-                attachment_filename=None, has_attachments=has_attachments,
-                matched_chunk_id=None,
-                matched_chunk_table="message",
+                snippet=("" if match is None else
+                         make_snippet(match.text, terms, snippet_width)),
+                snippet_source="header" if match is None else "attachment",
+                attachment_filename=None if match is None else match.filename,
+                has_attachments=has_attachments,
+                matched_chunk_id=None if match is None else match.chunk_id,
+                matched_chunk_table=("message" if match is None
+                                     else "attachment_chunks"),
             ))
         next_keyset: KeysetCursor | None = None
         if has_more and page_rows:
@@ -938,7 +962,7 @@ class Searcher:
         *,
         exclude: frozenset[int] = frozenset(),
     ) -> list[FusedHit]:
-        """Fuse the four arms and cut to ``rerank_pool_size``.
+        """Fuse the five arms and cut to ``rerank_pool_size``.
 
         ``exclude`` drops already-served messages *before* the cut, so a
         grown pool holds up to ``rerank_pool_size`` unseen rows rather than
@@ -949,6 +973,10 @@ class Searcher:
             arm_bm25_chunks, arm_bm25_messages, arm_vector_chunks,
             arm_vector_attachment_chunks,
         )
+        from localmail.search.arm_attachment_text import (
+            arm_bm25_attachment_chunks,
+        )
+        apply_retrieval_settings(conn)
         a1 = arm_bm25_messages(conn, parsed, self._cfg, limit=candidates_per_arm)
         a2 = arm_bm25_chunks(conn, parsed, self._cfg, limit=candidates_per_arm)
         # Never empty here: a query with no positive term (`-acme`) is not
@@ -956,7 +984,10 @@ class Searcher:
         qvec = self._embeddings.embed_query(parsed.rewritten_text or parsed.semantic_text)
         a3 = arm_vector_chunks(conn, parsed, self._cfg, qvec, limit=candidates_per_arm)
         a4 = arm_vector_attachment_chunks(conn, parsed, self._cfg, qvec, limit=candidates_per_arm)
-        fused = rrf_fuse([a1, a2, a3, a4], k=self._cfg.rrf_k)
+        # The second lexical vote for attachment text; arm 1 casts the
+        # first (#475).
+        a5 = arm_bm25_attachment_chunks(conn, parsed, self._cfg, limit=candidates_per_arm)
+        fused = rrf_fuse([a1, a2, a3, a4, a5], k=self._cfg.rrf_k)
         if exclude:
             fused = [h for h in fused if h.message_id not in exclude]
         return self._cut_pool(conn, fused, rerank_pool_size)
@@ -977,7 +1008,7 @@ class Searcher:
         a recency proxy and is not one, being assigned at sync time (an
         archive import gives 2005 mail today's ids).
 
-        One indexed lookup over at most ``4 * candidates_per_arm`` ids, and
+        One indexed lookup over at most ``5 * candidates_per_arm`` ids, and
         skipped entirely when the pool already fits.
 
         Takes a ``Sequence`` and returns a fresh list on **both** paths, so
@@ -1457,8 +1488,8 @@ class Searcher:
         now needs.
 
         `snippet_chars` sizes the snippet window for this page (``None`` =
-        `snippet_width_chars`); the date walk emits no snippet, so it has no
-        effect there.
+        `snippet_width_chars`). On the date walk only a hit that matched
+        through an attachment alone has a snippet to size (#475).
         """
         t0 = time.monotonic()
         # `sort` is *not* resolved here. Its resolution reads the query
@@ -1771,7 +1802,7 @@ class Searcher:
                 self._maybe_warn_unpopulated_body_lang(conn, parsed)
                 results, next_keyset = self._date_keyset_search(
                     conn, parsed, effective_page_size, keyset_cursor,
-                    effective_order,
+                    effective_order, snippet_width=snippet_width,
                 )
             timing["retrieve"] = (time.monotonic() - t) * 1000
             timing["rerank"] = 0.0

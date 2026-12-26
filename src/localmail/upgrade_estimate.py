@@ -12,6 +12,7 @@ The module exposes:
   * ``EstimateResult`` — frozen dataclass returned by every estimator.
   * ``ESTIMATORS`` — registry mapping revision name to estimator function.
   * ``estimate_0006`` — projects size + duration for migration 0006.
+  * ``estimate_0040`` — the same for migration 0040 (#475).
 
 Adding an estimator for another migration:
   * Implement ``estimate_NNNN(conn, cfg, applied) -> EstimateResult``.
@@ -292,3 +293,96 @@ def _estimate_0006_applied(conn: psycopg.Connection) -> EstimateResult:
 
 
 ESTIMATORS["0006_search_indexes"] = estimate_0006
+
+
+# --- 0040: the attachment-chunk full-text index (#475) ----------------------
+
+_REVISION_0040 = "0040_attachment_chunks_fts"
+_INDEX_NAME_0040 = "attachment_chunks_fts_idx"
+
+
+def estimate_0040(
+    conn: psycopg.Connection,
+    cfg: UpgradeEstimateConfig,
+    applied: bool,
+) -> EstimateResult:
+    """Project (or report actual) cost of migration 0040_attachment_chunks_fts.
+
+    The migration rewrites ``attachment_chunks`` under ``ACCESS EXCLUSIVE``
+    to add a stored ``tsvector`` column, then builds one GIN index. The
+    rewrite also rebuilds the table's existing indexes, the HNSW one
+    included, which is why the duration is projected from the relation's
+    *total* size (indexes and TOAST) and not from the heap alone.
+
+    Measured on the 40k-message DGX archive (32,620 chunks, 56 MB of text):
+    6.5 s for the rewrite and 1.2 s for the index, a 38 MB index. The same
+    arguments and the same three statuses as ``estimate_0006``.
+    """
+    if not _table_exists(conn, "attachment_chunks"):
+        return EstimateResult(
+            revision=_REVISION_0040,
+            status="not_applicable",
+            current_bytes={},
+            projected_bytes={},
+            projected_duration_s=0.0,
+            warnings=[
+                "attachment_chunks table not present — run `localmail init-db` first"
+            ],
+        )
+    if applied:
+        return _estimate_0040_applied(conn)
+    return _estimate_0040_pending(conn, cfg)
+
+
+def _estimate_0040_pending(
+    conn: psycopg.Connection, cfg: UpgradeEstimateConfig,
+) -> EstimateResult:
+    with conn.cursor() as cur:
+        # octet_length, as in 0006's projection: the sizes are in bytes.
+        cur.execute(
+            "SELECT count(*), coalesce(sum(octet_length(text)), 0),"
+            " pg_total_relation_size('attachment_chunks')"
+            " FROM attachment_chunks"
+        )
+        row = cur.fetchone()
+        assert row is not None
+        chunks, text_bytes, table_bytes = int(row[0]), int(row[1]), int(row[2])
+
+    projected_fts = int(text_bytes * cfg.fts_v2_blowup_factor)
+    projected_gin = int(projected_fts * cfg.gin_size_factor)
+    duration = 0.0
+    if chunks:
+        duration = (
+            (table_bytes + projected_fts) / (cfg.table_rewrite_mb_per_sec * _MIB)
+            + projected_gin / (cfg.gin_build_mb_per_sec * _MIB)
+        )
+    return EstimateResult(
+        revision=_REVISION_0040,
+        status="pending",
+        current_bytes={},
+        projected_bytes={"fts": projected_fts, _INDEX_NAME_0040: projected_gin},
+        projected_duration_s=duration,
+        warnings=[],
+    )
+
+
+def _estimate_0040_applied(conn: psycopg.Connection) -> EstimateResult:
+    """The index's actual size; a dropped index is a warning, not a raise."""
+    current_bytes: dict[str, int] = {}
+    warnings: list[str] = []
+    size = _safe_relation_size(conn, _INDEX_NAME_0040)
+    if size is None:
+        warnings.append(f"index {_INDEX_NAME_0040} missing despite migration applied")
+    else:
+        current_bytes[_INDEX_NAME_0040] = size
+    return EstimateResult(
+        revision=_REVISION_0040,
+        status="applied",
+        current_bytes=current_bytes,
+        projected_bytes={},
+        projected_duration_s=0.0,
+        warnings=warnings,
+    )
+
+
+ESTIMATORS[_REVISION_0040] = estimate_0040

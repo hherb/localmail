@@ -43,7 +43,15 @@ API_MAJOR = 1
 # refuses both with a 400, but reads an `attachment_name:` in `query` as free
 # text. The filter reaches MCP too, as `attachment_name`;
 # `date_local` is HTTP only, as with 3.
-API_MINOR = 6
+# 7: keyword search reads attachment text (#475). A word, code or phrase
+# found only in an attachment's extracted text matches on both sorts, and
+# `-word` excludes on it; a date-sorted hit that matched through an
+# attachment alone carries a snippet (and `matched_arms:
+# ["attachment_chunks"]`), where every date-sorted hit used to have an empty
+# one. The request and response shapes are unchanged, and an older server
+# answers 200 without those matches, so this counter is the only way a
+# client can know a keyword search covered attachments. Reaches MCP too.
+API_MINOR = 7
 
 logger = logging.getLogger("localmail.serve")
 

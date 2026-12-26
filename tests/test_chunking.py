@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timezone
 
 from localmail.config import SearchConfig
@@ -186,6 +188,23 @@ def test_chunk_attachment_text_truncates_at_max_extracted_chars() -> None:
     full = "\n".join(c.text for c in chunks)
     assert len(full) <= cfg.extractor_max_extracted_chars + 50
     assert any("[truncated]" in c.text for c in chunks)
+
+
+def test_chunk_attachment_text_has_no_limit_by_default() -> None:
+    """#475: a keyword search must reach the end of a long document, so the
+    1,000,000-character cut is off unless an operator sets one."""
+    cfg = SearchConfig()
+    assert cfg.extractor_max_extracted_chars is None
+    text = "word " * 240_000 + "the final sentence zyxwv"  # 1.2 M characters
+    chunks = chunk_attachment_text(b"\x04" * 32, text, cfg)
+    assert chunks[-1].text.endswith("zyxwv")
+    assert not any("[truncated]" in c.text for c in chunks)
+
+
+def test_a_chunk_limit_below_one_is_refused() -> None:
+    import pydantic
+    with pytest.raises(pydantic.ValidationError):
+        SearchConfig(extractor_max_extracted_chars=0)
 
 
 def test_chunk_attachment_text_normalizes_whitespace() -> None:

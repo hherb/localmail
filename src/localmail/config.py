@@ -584,7 +584,14 @@ class SearchConfig(BaseModel):
         ]
     )
     extractor_max_blob_bytes: int = 50 * 1024 * 1024
-    extractor_max_extracted_chars: int = 1_000_000
+    # How much of one attachment's extracted text is chunked (and so
+    # embedded and keyword-indexed). None, the default since #475, is no
+    # limit: a keyword search must reach the end of a long document. Set a
+    # number to cut the text there; the last chunk then ends in
+    # `chunking.TRUNCATION_MARKER`. A very large text attachment (a 50 MB
+    # CSV passes `extractor_max_blob_bytes`) makes tens of thousands of
+    # chunks without one.
+    extractor_max_extracted_chars: int | None = Field(default=None, ge=1)
     extractor_docling_max_pages: int = 200
     # docling >= 2.132 reads an `iso:` value as a BCP-47 tag and maps it to each
     # engine's own code (ocrmac `en-US`, rapidocr `en`); a bare value is passed
@@ -620,6 +627,8 @@ class SearchConfig(BaseModel):
     # --- Phase 2: Arm 4 ---
     # arm4_fanout_cap limits how many blob rows Arm 4 fetches per query so that
     # a single message with many attachments cannot dominate the result pool.
+    # Arm 5, the lexical arm over attachment text (#475), caps the carriers
+    # of one document with the same number.
     arm4_fanout_cap: int = 10
     # arm4_chunk_prefetch_multiplier: how many times the per-message limit to
     # fetch from attachment_chunks before fan-out to messages. A multiplier > 1

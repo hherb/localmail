@@ -176,7 +176,8 @@ uv run localmail search QUERY… [--account N]… [--folder F]… [--after D] [-
 uv run localmail import PATH --account ARCHIVE_ACCOUNT --kind mbox|maildir   # sync, same runner as /admin/imports
 uv run localmail daemon status|reload|restart-account N   # Plane A (DB), works when externally supervised
 uv run localmail daemon start|stop|restart [--no-wait]    # Plane B, over serve's control socket
-# search-status reports Phase 2 attachment_text/attachment_chunks counts and
+# search-status reports Phase 2 attachment_text/attachment_chunks counts
+# (attachment_texts_unchunked: extracted, not yet searchable, #475) and
 # body_lang_populated / body_lang_pending / body_lang_declined; its four
 # blobs_{extracted,no_text,gave_up,pending} partition blobs_eligible, and
 # blobs_claimable is the worker's real queue depth (allowlist-blind) (#277).
@@ -990,7 +991,12 @@ src/localmail/
                     #   in the lexical match; must equal 0038's index (#426, #429)
                     #   + NAME_CONTAINS_SQL, the attachment_name: filter
     hit_dates.py    # date_local: each hit's Date: on the sender's clock (#426)
-migrations/         # 0001_init.sql … 0039_drop_messages_headers_gin.sql
+    attachment_text_match.py # pure: which documents a keyword query
+                    #   matches, composed per term from chunk matches (#475)
+    arm_attachment_text.py # arm 5: tsvector FTS over attachment chunks (#475)
+    attachment_hits.py # the date walk's snippet for an attachment-only hit
+    retrieval_plan.py # PREPARE_RETRIEVAL + jit off: how retrieval is planned
+migrations/         # 0001_init.sql … 0040_attachment_chunks_fts.sql
 gui/                # Tauri 2 + Svelte 5 desktop client (see gui/README.md and
                     #   "Desktop GUI admin mode" below); Rust in gui/src-tauri
 docs/               # manual/users/ (end-user HTML manual), mcp-usage.md,
@@ -1009,6 +1015,7 @@ tests/
   _pool_leaks.py    # pool seams + the rules that keep them patched (#321)
   _snippet_width_rules.py # AST rule: no hand-written snippet-width check (#390)
   _search_response_fakes.py # real search_response(...) pages for MCP fakes (#358)
+  _attachment_text_corpus.py # seeded archive for the #475 keyword tests
   _fake_google_oauth.py, _attachment_corpus.py
   _eml.py           # MIME fixture builders (no .eml files on disk)
   _fake_imap.py     # in-memory IMAP fake with IDLE support
@@ -1876,14 +1883,14 @@ for the Phase 2 plan.
     therefore served by the date walk (still a *text* walk, so its FTS
     predicate holds), and a stated `sort=rank` for it is the #324 400.
   - `excluded_text` is applied to the **message** by `arms._message_where`,
-    on all four arms and the date walk. The lexical `!word` alone excluded
+    on every arm (five since #475) and the date walk. The lexical `!word` alone excluded
     nothing on the rank path: the vector arms match no words, arm 2 negates
     per chunk, and an OR-ed `--smart` synonym matches past it. Two shapes are
     left out of it: an exclusion beside an `OR` (`a -b OR c` is `(a & !b) |
     c`), and one with no word (`-"`, whose empty tsquery would exclude
     everything). It reads `fts_v2` and, since #426, the attachment file
-    names (which match a positive word too), so only attachment *text* does
-    not exclude.
+    names (which match a positive word too), and since #475 the
+    attachments' extracted text.
   - A phrase or plain word is **not** a hard filter on the rank path: the
     vector arms still add semantic neighbours, as they always did for plain
     words. `sort=date` is the exact-match ordering.
@@ -4517,7 +4524,9 @@ for the full design.
   - **The date walk emits no snippet** (`_date_keyset_search`), so
     `snippet_chars` sizes nothing there. Giving it snippets is out of scope.
     The caller can still tell: `sort_applied == "date"` ⟺ the date walk ran
-    ⟺ `snippet` is `""`, on every path.
+    ⟺ `snippet` is `""`, on every path. (**Corrected by #475**: a text
+    walk's hit found only through an attachment now carries a snippet,
+    sized by `snippet_chars`; every other date-walk hit still has none.)
   - **HTTP only — the MCP `search` tool takes neither.** `api_minor` is a
     server-wide advertisement, so an agent reading `3` and naming `fields`
     over `/mcp` has it **silently dropped**: FastMCP's `ArgModelBase` sets no
@@ -4822,7 +4831,7 @@ for the full design.
     alias to carry forever or every current client breaks.
     - **`sort="rank"` + `sort_order="asc"` is a 400 — refused, not
       honoured, not silently ignored.** The rank path serves a **bounded
-      candidate pool** (the top-K fused across the four arms), so
+      candidate pool** (the top-K fused across the arms), so
       reversing it returns the least relevant *of the top hits*, not the
       least relevant mail in the archive — a result that looks meaningful
       and is an artifact of where the pool happened to stop.
@@ -6334,7 +6343,7 @@ for the full design.
           1.27 ms at 800, **5.07 ms** at the 3200 the
           `candidates_per_arm_max=800` ceiling allows (8339 buffer hits).
           The cut *can* fire at defaults — `rerank_pool_size` is 100 against
-          up to 200 fused — whenever the four arms surface more than 100
+          up to 200 fused (250 since #475's fifth arm) — whenever the arms surface more than 100
           **distinct** messages; a narrow query on which the arms agree
           fuses to far fewer and never cuts.
         - **A boundary-tie fast path was considered and rejected.** The cut
@@ -6671,6 +6680,149 @@ for the full design.
     `attachments` column no longer matches `attachment_name` (#429, see the
     strict-jsonpath bullet above). A `-0000` `date_sent` is stored as UTC
     since #431 (see the `date_sent` bullet under Schema essentials).
+- **Attachment text is searched by keyword, per document (#475).** It
+  could only be found by meaning: `attachment_chunks` had an embedding and
+  no `tsvector`, so a booking code or a name inside a PDF was not found.
+  Design, with every measurement:
+  [docs/superpowers/specs/2026-12-26-attachment-keyword-search-design.md](docs/superpowers/specs/2026-12-26-attachment-keyword-search-design.md);
+  plan:
+  [docs/superpowers/plans/2026-12-26-attachment-keyword-search.md](docs/superpowers/plans/2026-12-26-attachment-keyword-search.md).
+  `api_minor` is **7**.
+  - **Migration `0040`** adds `attachment_chunks.fts` (stored, generated)
+    and a GIN index. A whole-document tsvector cannot pass 1 MiB, so chunks
+    stay the stored unit and the match is combined per document at query
+    time, with no size limit. The `ADD COLUMN` rewrites the table and
+    rebuilds its HNSW index under `ACCESS EXCLUSIVE`: **stop the daemon
+    before `init-db`** (7 s on the DGX copy, 28 s with the table tripled).
+    It sets `maintenance_work_mem` to 1 GB and builds serially: at the
+    default 64 MB pgvector falls back to a slow on-disk build, and a
+    parallel build asks for that memory as a shared segment, which the
+    DGX container's 64 MB `/dev/shm` refuses.
+  - **The rule is the pure
+    [src/localmail/search/attachment_text_match.py](src/localmail/search/attachment_text_match.py)**,
+    composed by the date walk, the `-word` exclusion, arm 1 and the walk's
+    snippet lookup. `query.term_groups` gives the free text's AND / OR / NOT
+    structure the way Postgres reads it; Postgres still parses each term
+    (`websearch_to_tsquery` per typed term, `plainto_tsquery` per `--smart`
+    synonym). Bound to Postgres by a differential test over a table of
+    query shapes (`tests/test_attachment_text_match.py`).
+    - **Per document, by operator ruling.** The required words must all be
+      in one document (anywhere in it), or all in the message, or all in the
+      file names. Split between the body and an attachment, or between two
+      attachments, they match lexically nothing.
+    - **A chain of lookups, longest word first** (`_group_documents`): the
+      first term is looked up archive-wide and each later one only among
+      the documents holding every term before it; an excluded term is a
+      `NOT EXISTS` on what is left; alternatives are `UNION`-ed. Two
+      earlier shapes were measured and dropped. One scan of every chunk
+      holding any term with `GROUP BY … HAVING bool_or(…)` re-read each
+      chunk per term (arm 1: 226 ms for `invoice total` on the DGX copy).
+      One archive-wide scan per term, intersected, cost the sum of the
+      posting lists (review of #477: 411 ms for a ten-word question, 34 ms
+      now). Longest first because short words are the common ones and
+      nothing here knows a word's frequency. A term with no lexeme (`²`)
+      is ignored, as Postgres ignores it, and a group of nothing but such
+      terms matches no document.
+    - **The statement's nesting does not grow with the query (final review
+      of #477).** One nested subquery per required term made Postgres'
+      parser refuse a query of about 720 words (`memory exhausted`): an
+      unhandled 500 on both sorts, for a pasted page `main` answers. Only
+      the `_MAX_CHAIN_TERMS` (32) longest terms are chained; the rest are
+      one `bool_or` each over the chunks of the documents the chain leaves
+      (the dropped aggregate shape, now over a handful of documents). A
+      group's excluded terms are **one** `NOT EXISTS`: nested per term,
+      planning took 15 s for 1,500 of them on an empty database. A term
+      repeated in a group is looked up once.
+      - **Past `MAX_QUERY_TERMS` (2,000) attachment text is not searched**:
+        the `||` and `UNION` lists are refused too (`stack depth limit
+        exceeded`, between 3,000 and 8,000 terms). An **exclusion** of that
+        many terms is still applied, as `fts @@ !!websearch_to_tsquery(…)`
+        (one parameter, no index); it parses as far as the message's own
+        exclusion does (8,000 terms, not 20,000).
+      - Old against new on a scratch copy of the DGX chunks: identical
+        documents at every length, and as fast or faster (600 pasted
+        words: 194 ms and 35 ms). The spec has the table.
+      - Pinned in `tests/test_attachment_text_match.py` (nesting equal at
+        64 and at 2,000 terms; Postgres runs the 2,000-term statements; a
+        document lacking one unchained word is refused) and end to end in
+        `tests/test_attachment_keyword_search.py`. Nine mutations each
+        fail a test.
+      - **The two index-eligibility plan tests turn index scans off as
+        well as sequential ones.** With only `enable_seqscan = off` the
+        planner could walk `attachment_chunks_blob_idx` for the `DISTINCT`
+        and filter on `fts`, depending on statistics: one failed on the
+        shared test database right after autoanalyze visited the table.
+    - **Messages are matched as `m.id = ANY(ARRAY(SELECT …))`**, never
+      `EXISTS` or `IN`: the array is computed once, so the planner can still
+      take the primary key for a rare word and the date index for a common
+      one. Pinned by `tests/test_attachment_keyword_plan.py`.
+    - **Documents drive the join to their messages**
+      (`carrying_messages_sql`: `CROSS JOIN LATERAL (… OFFSET 0)`). As a
+      plain `JOIN … ON attachments @> …` the planner, having estimated 13
+      documents for 538, scanned `messages` and tested every message
+      against every document: arm 1 took 3.1 s for `qantas`. Pinned with
+      bitmap scans off, where a plain join has to show its join filter.
+      Arm 4's own join (older code) was left as it is.
+    - **The exclusion is a positive question** (chunks holding any
+      excluded term). `fts @@ !!websearch_to_tsquery(excluded_text)` means
+      the same and cannot use the index: 105 ms against 5 ms for `-qantas`.
+      It is computed once per arm, so five times in a ranked search.
+  - **Two lexical votes.** Arm 1 (`arm_bm25_messages`) adds an attachment
+    half: the best matching document a message carries, scored by its best
+    chunk's `ts_rank_cd` at the body's weight, summed with the message half.
+    An attachment-only hit reports that chunk, so its snippet shows the
+    attachment. Arm 5 (`arm_attachment_text.arm_bm25_attachment_chunks`)
+    ranks chunks that hold the whole query, **one hit per message** (fifty
+    matching chunks of one long document would otherwise cast fifty votes),
+    with the message filters applied before its limit and at most
+    `arm4_fanout_cap` messages per document. `rrf_fuse` takes five arms.
+    Words in different chunks of one document get arm 1's vote only.
+  - **A date-sorted hit found only through an attachment carries a
+    snippet** (`search/attachment_hits.py`): `snippet_source` is
+    `attachment` and `attachment_filename` names the file. One statement
+    per text-walk page finds the candidates, and a second runs only when
+    there is one. A hit whose subject,
+    body or file names matched still has no snippet there.
+  - **No chunking limit.** `search.extractor_max_extracted_chars` defaults
+    to unset; a document used to be cut at 1,000,000 characters. `0040`
+    deletes the chunks of the documents that were cut (they end in
+    `chunking.TRUNCATION_MARKER`), and the lazy chunker re-chunks them
+    whole. `search-status` reports `attachment_texts_unchunked`, composed
+    from `embed_worker.UNCHUNKED_TEXT_FROM_SQL`, the chunker's own claim.
+  - **How retrieval is planned is its own rule,
+    [src/localmail/search/retrieval_plan.py](src/localmail/search/retrieval_plan.py),
+    and both halves came from measuring, not from a test.**
+    - **No retrieval statement is prepared** (`prepare=False` on all five
+      arms, the walk and the snippet lookup). psycopg prepares a statement
+      after its fifth run on a connection and Postgres then moves to a
+      generic plan, which cannot know how common a word is: the date page
+      for `invoice total` took 150 ms for ten runs and **7 s from the
+      eleventh**. Pinned by reading `pg_prepared_statements` after twelve
+      runs on one connection (`tests/test_search_statements_unprepared.py`),
+      each of the eight sites mutation-checked. This also covers arms 2–4,
+      whose SQL did not change.
+    - **`SET LOCAL jit = off`** at the start of the walk and of
+      `_retrieve_pool`. The planner expects 403 messages per document (1.4
+      is real), so the lateral join is costed past `jit_above_cost`: 158 ms
+      of compilation ahead of 22 ms of work. A direct caller of an arm
+      function does not get it.
+  - **Measured on a copy of the DGX archive** (40k messages, 33k chunks),
+    medians, against `main`: date page 38 ms for `invoice` (11), 17–28 ms
+    for two common words (3), 141 ms for `the invoice` (12); arm 1 50 ms
+    (25), 34–46 ms (6–7), 186 ms (26); arm 5 1–24 ms (before the review
+    round's chain; the spec has both tables). A word in most documents
+    (`the`) costs 174 ms on the date page and 441 ms in arm 1, and fifty
+    such words in one query 1 s and 3.6 s.
+    **Not measured:** the Mac (about three times the archive), and a whole
+    ranked search (the copy held no message chunks).
+  - **The eval gained Gate C** (`run_attachment_eval.py`): a code that
+    occurs only inside one attachment ranks its message first and is the
+    only hit under `sort=date`. The corpus's scanned fixture is drawn at
+    24 px now: rapidocr could not read Pillow's 10 px default font, so Gate
+    A had been failing on Linux. **docling-parse 7.24.1 raises
+    `AttributeError: take_load_error`** while reporting a PDF it cannot
+    load (encrypted, corrupt); the blob is still a `'docling'` poison pill,
+    only the recorded message is misleading.
 - **The search response has one constructor, and it refuses a fake page (#358).**
   `run_search` returned `dict[str, Any]` from two hand-written literals (the
   rowed path and the empty-ACL branch), so a wire field was a bare string key
@@ -7719,7 +7871,7 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
   and the violation passes silently, so annotate every new DB helper.
 - New SQL goes in a new numbered migration file. **Never edit a migration
   that has been applied anywhere** — add the next-numbered file instead.
-  Latest is `0039_drop_messages_headers_gin.sql`; next free slot `0040_*.sql`.
+  Latest is `0040_attachment_chunks_fts.sql`; next free slot `0041_*.sql`.
   (2B.4 and 2B.5 added no migration — the supervisor, routes, CLI, and admin
   panel are stateless and reuse `0023_daemon_heartbeats.sql` +
   `0024_daemon_commands.sql`.)

@@ -49,18 +49,25 @@ def build_native_pdf(text: str) -> bytes:
     return buf.getvalue()
 
 
+# Pillow's default bitmap font (~10 px) is below what rapidocr, the engine
+# `auto` finds on Linux, can detect: the fixture extracted to nothing there.
+SCANNED_FONT_PX = 24
+
+
 def build_scanned_pdf(text: str) -> bytes:
     """Return a PDF whose only content is a rasterized image of *text*.
 
     pypdf returns empty text on this; docling OCRs it. Used to verify
     the OCR fallback path in the extract worker.
     """
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen import canvas
 
     img = Image.new("RGB", (1000, 100), "white")
-    ImageDraw.Draw(img).text((10, 30), text, fill="black")
+    ImageDraw.Draw(img).text(
+        (10, 30), text, fill="black",
+        font=ImageFont.load_default(size=SCANNED_FONT_PX))
     img_buf = io.BytesIO()
     img.save(img_buf, format="PNG")
     img_buf.seek(0)
@@ -369,6 +376,25 @@ def build_corpus(
                 "ML researcher screening",
                 "Conf room A",
             ),
+        },
+        # #475: an exact code that occurs only inside the attachment, the
+        # kind of query only keyword search over attachment text answers.
+        {
+            "subject": "Travel booking",
+            "body": "itinerary attached",
+            "tag": "booking reference QX7-KLM confirmed for the evening flight",
+            "filename": "itinerary.pdf",
+            "mime": "application/pdf",
+            "bytes": build_native_pdf(
+                "booking reference QX7-KLM confirmed for the evening flight"),
+        },
+        {
+            "subject": "Accounts copy",
+            "body": "for your records",
+            "tag": "statement INV-88731-B payable within thirty days",
+            "filename": "statement.txt",
+            "mime": "text/plain",
+            "bytes": build_txt("statement INV-88731-B payable within thirty days"),
         },
     ]
 

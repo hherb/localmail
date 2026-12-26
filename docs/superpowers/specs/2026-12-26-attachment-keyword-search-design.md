@@ -1,7 +1,8 @@
 # Keyword search over attachment text (#475)
 
-**Status:** draft for operator review, 2026-12-26. Nothing is built. Three
-rulings are in (below); two questions are open, in "Open decisions".
+**Status:** approved by the operator on 2026-12-26 (session 105), with five
+rulings (below). The implementation plan is
+`docs/superpowers/plans/2026-12-26-attachment-keyword-search.md`.
 
 ## Problem
 
@@ -30,6 +31,11 @@ serial number) is often in the attached document and nowhere else.
 3. **The chunker's 1,000,000 character cut goes by default; the setting
    stays.** Documents already cut are re-chunked through the migration
    (section 4). This also means such a document is embedded whole.
+4. **Per document stays.** Words split between the body and an attachment,
+   or between two attachments of one mail, do not match.
+5. **A date-sorted hit found only by an attachment's text carries a
+   snippet** from its matching chunk (section 3a). This was "out of scope"
+   in the draft.
 
 ## What was measured
 
@@ -189,6 +195,14 @@ A new pure module (no IO), in the shape of `attachment_names.py`. It owns:
 Every consumer below composes these, so the date walk, the two arms and the
 exclusion cannot disagree about what a match is.
 
+> **As built, the three SQL shapes above changed** (same matches; see
+> "Measured as built" below for why). The per-document match is one index
+> scan per term, combined with `INTERSECT` (required), `EXCEPT` (excluded)
+> and `UNION` (alternatives). The join to messages is
+> `CROSS JOIN LATERAL (SELECT … FROM messages WHERE attachments @> … OFFSET 0)`.
+> The exclusion asks for the chunks holding any excluded term, as a
+> positive tsquery, and not through `!!`.
+
 **A phrase or a word is never lost at a chunk edge.** Chunks are 512 tokens
 with 64 overlapping (`split_by_tokens`), so any run of up to 65 tokens lies
 whole inside some chunk. A cut can leave a word fragment at a chunk's edge
@@ -225,9 +239,43 @@ whole inside some chunk. A cut can leave a word fragment at a chunk's edge
     chunks is treated the same way today (arm 1 yes, arm 2 no), so this is
     what "the same as a body match" gives.
 
+  - **One hit per message, its best chunk** (my call, made while planning).
+    Arms 2 and 4 return one hit per chunk, and `rrf_fuse` adds every hit's
+    contribution, so a long document with fifty matching chunks would cast
+    fifty votes and fill the arm's budget by itself. Ruling 2 asks for two
+    votes, so arm 5 casts one.
+
 Hydration, snippets, `attachment_filename` and `matched_chunk_table` already
 handle an `attachment_chunks` hit (arm 4 produces them), so the wire shape
-does not change and `api_minor` stays 6.
+does not change.
+
+### 3a. The date walk's snippet for an attachment-only hit (ruling 5)
+
+The date walk returns no snippet. A hit that matched only through an
+attachment (not `fts_v2`, not the file names) now carries one, so the caller
+can see why it is there:
+
+- after the page is fetched, **one more statement** takes the page's message
+  ids, keeps those that do not match in body or names, and runs the ranked
+  per-document match over just the documents those messages carry
+  (`c.sha256 = ANY(…)`, served by `attachment_chunks_blob_idx`);
+- the hit gets the best chunk of its best matching document:
+  `snippet` (sized by `snippet_chars`, which until now sized nothing on this
+  walk), `snippet_source = "attachment"`, `attachment_filename` (the name
+  that message gives the document), `matched_chunk_id`, and
+  `matched_chunk_table = "attachment_chunks"` (so the wire's `matched_arms`
+  is `["attachment_chunks"]`);
+- every other date-sorted hit is unchanged: an empty snippet. A message that
+  matches in its body **and** in an attachment counts as a body match;
+- the statement is skipped on a blank-query walk and on an empty page.
+
+`sort_applied == "date"` therefore no longer implies an empty snippet.
+
+**`api_minor` becomes 7** (my call; the draft said it stays 6). The wire
+shape is unchanged, but an older server answers the same request 200
+without the attachment matches, so the counter is the only way a client can
+know a keyword search covered attachment text. That is the reason #419's
+syntax change took 4.
 
 ### 4. No size cap: chunk the whole document
 
@@ -274,17 +322,128 @@ So:
 - **Eval**: `run_attachment_eval.py` gains exact-code queries (a code that
   occurs only in an attachment must rank first).
 
-## Open decisions
+## Measured as built
 
-1. **Words split between the body and an attachment, or between two
-   attachments of one mail, still do not match.** Each of the body, the
-   file names and each document must hold all the required words by itself.
-   That is what "per document" gives, and the same rule file names follow
-   since #426. Say if a per-message match is wanted instead; it is a larger
-   design.
-2. **The date-sorted search shows no snippet**, so a message found only by
-   its PDF's text gives no hint why it matched (the opt-in `attachments`
-   field lists its files). Out of scope here unless wanted.
+On a fresh scratch copy of the DGX archive (40,266 messages; 33,336
+attachment chunks over 4,335 documents once the three cut documents were
+re-chunked), through the code that ships, with the server's own settings
+(`jit` on, `shared_buffers` 128 MB). Medians of five warm runs,
+milliseconds; `main` is the same script against `main`'s code. Dropped
+afterwards. **Not measured on the Mac.**
+
+**Migration `0040`** through `init-db`: 7.0 s. It deleted the 1,790 chunks
+of three cut documents, which then re-chunked whole into 2,469 in 2.6 s
+(embedding them is extra). The GIN index is 34 MB.
+
+| Query | documents | date page | `main` | arm 1 | `main` | arm 5 | snippet lookup |
+|---|---|---|---|---|---|---|---|
+| `trimaran` | 8 | 5.1 | 0.6 | 2.3 | 0.6 | 1.4 | 2.3 |
+| `invoice` | 1,500 | 38 | 10.6 | 50 | 25 | 24 | 2.9 |
+| `qantas` | 538 | 18 | 11.9 | 50 | 23 | 22 | 0.7 |
+| absent word | 0 | 2.8 | 1.1 | 1.0 | 0.3 | 0.6 | 0 |
+| `the` | 3,053 | 174 | 2.4 | 441 | 153 | 232 | 2.2 |
+| `trimaran kendrick` | 6 | 4.9 | 0.7 | 1.5 | 0.4 | 0.9 | 2.1 |
+| `qantas invoice` | 447 | 17 | 3.1 | 34 | 5.7 | 5.7 | 5.8 |
+| `invoice total` | 1,236 | 28 | 3.2 | 46 | 7.3 | 20 | 5.5 |
+| `the invoice` | 1,006 | 141 | 11.8 | 186 | 26 | 18 | 4.8 |
+| `"tax invoice" gst` | 1,016 | 31 | 2.5 | 39 | 2.7 | 20 | 6.2 |
+| `-qantas` | | 12 | 1.4 | | | | |
+| `qantas -invoice` | 91 | 44 | 11 | 74 | 28 | 49 | 1.1 |
+| `invoice OR qantas` | 1,591 | 36 | 5.9 | 139 | 31 | 129 | 2.8 |
+
+The date page includes the snippet lookup and planning (about 3 ms a
+statement, since none is prepared). Arm 1 is inside the budget (twice the
+"reduce time" column above) for three of the four two-word queries and
+13 ms over for `"tax invoice" gst` (39 against 26). A whole ranked search
+(five arms and the embedding) was **not** measured: the scratch copy holds
+no message chunks.
+
+Four things the first build got wrong, each found by this measurement and
+none visible in a test at fixture scale:
+
+- **A prepared statement's generic plan.** psycopg prepares a statement
+  after its fifth run on a connection and Postgres then stops planning for
+  the words: the date page for `invoice total` took 150 ms for ten runs and
+  7 s from the eleventh. Every retrieval statement is now sent unprepared
+  (`retrieval_plan.PREPARE_RETRIEVAL`).
+- **The one-scan aggregate.** It read, and re-read for every `bool_or`,
+  each chunk holding any term: arm 1 took 226 ms for `invoice total` and
+  483 ms for `the invoice`. Per-term index scans take 46 and 186.
+- **The join to messages as `JOIN … ON`.** With the document count
+  under-estimated (13 for 538), the planner scanned `messages` and tested
+  every message against every document: arm 1 took 3.1 s for `qantas` and
+  9 s for `invoice OR qantas`. The lateral form cannot be reordered.
+- **JIT.** The planner expects 403 messages a document (1.4 is real), so
+  the lateral form is costed past `jit_above_cost`: 158 ms of compilation
+  ahead of 22 ms of work. A retrieval transaction runs with `jit` off.
+
+And the exclusion through `!!` could not use the index: 105 ms for
+`-qantas`, 5 ms as a positive tsquery.
+
+**The review of #477 found a fifth**: one archive-wide scan per term cost
+the sum of the words' posting lists, so latency grew with the length of the
+query (411 ms for `what was the total of the qantas invoice in march`,
+547 ms for a fifteen-word request, neither matching more than two
+documents). The match is now a chain: the longest word is looked up
+archive-wide and each later word only among the documents still matching.
+Re-measured, same copy:
+
+| Query | date page | arm 1 | arm 5 |
+|---|---|---|---|
+| the ten-word question | 34 | 33 | 1.9 |
+| the fifteen-word request | 35 | 27 | 2.1 |
+| `qantas invoice` | 37 | 51 | 6.1 |
+| `invoice total` | 46 | 65 | 22 |
+| `the invoice` | 53 | 94 | 19 |
+| `invoice -the` | 280 | 407 | 176 |
+| fifty common words (`the of and in to …`) | 1,068 | 3,566 | 25 |
+
+Single words are unchanged. Two mid-frequency words got 20 ms slower
+(the second is now read from the first one's documents and not from the
+index), `the invoice` three times faster. The last two rows are the costs
+that remain: a common excluded word, and a query made only of common words
+that hundreds of documents all hold.
+
+**Migration `0040` at three times the size** (the table tripled to 100,008
+chunks; the vectors are copies, so the vector index is easier than a real
+one of that size): 28 s through the shipped file. It now sets
+`maintenance_work_mem` to 1 GB and builds serially; with the default 64 MB
+pgvector reports leaving memory at 28,367 vectors, and a parallel build
+with more memory fails in the DGX container (`/dev/shm` is 64 MB).
+
+**A long query (final review of #477).** The chain nested one subquery per
+required term, and Postgres' parser refuses a statement at about 720 of
+them (`memory exhausted`), so a pasted page was an unhandled 500 on both
+sorts where `main` answers it. The per-term `NOT EXISTS` nested the same
+way and its planning time grew with the square of the count (15 s for
+1,500 excluded terms on an empty database). Now:
+
+- only the 32 longest required terms of a group are chained; the rest are
+  one `bool_or` each over the chunks of the documents the chain leaves;
+- a group's excluded terms are one `NOT EXISTS`;
+- a term repeated in a group is looked up once;
+- past 2,000 terms (`MAX_QUERY_TERMS`) attachment text is not searched,
+  because the `||` and `UNION` lists are refused too (`stack depth limit
+  exceeded`, between 3,000 and 8,000 terms). An exclusion of that many
+  terms is still applied, negated whole and without the index, and parses
+  as far as the message's own exclusion does (8,000 terms, not 20,000).
+
+Compared on a scratch copy of the DGX's `attachment_chunks` (32,657 chunks,
+4,335 documents), old against new, over the opening words of a real
+36-chunk document: the two return the same documents at every length, and
+the new form is as fast or faster (100 words: 24 ms and 6 ms; 600 words:
+194 and 35; 3,000 words, which real text's own "or"s split into groups
+short enough for the old form to parse: 1,027 and 311). Sixty of the
+commonest words: 715 and 801 ms; 50 excluded words: 134 and 152 ms.
+
+## Decided since the draft
+
+1. Words split between the body and an attachment, or between two
+   attachments of one mail, do not match (ruling 4). Each of the body, the
+   file names and each document must hold all the required words by itself,
+   the rule file names follow since #426.
+2. The date-sorted search gives an attachment-only hit a snippet (ruling 5,
+   section 3a).
 
 ## Costs to accept
 
@@ -296,7 +455,15 @@ So:
 - With no chunking limit, a very large text attachment (a 50 MB CSV is
   admitted by `extractor_max_blob_bytes`) produces tens of thousands of
   chunks to embed and index. The setting is the way back.
-- Arm 1's combined shape was **not measured**; its two parts were.
+- Arm 1's combined shape was **not measured**; its two parts were. (It
+  is now: "Measured as built".)
+- A word that occurs in most documents (`the`) costs 170 ms on the date
+  page and 440 ms in arm 1 on the DGX, where it took 2 ms and 150 ms. A
+  natural-language query holding one beside a rarer word costs far less
+  (`the invoice`: 141 and 186), because only the documents holding every
+  word are ranked.
+- An excluded word's array is computed once per arm, so five times in a
+  ranked search.
 
 ## Left to the builder
 

@@ -93,6 +93,31 @@ def _search_status(monkeypatch, db_dsn) -> dict:
     return json.loads(result.output)
 
 
+def test_search_status_counts_extracted_text_with_no_chunks(
+    monkeypatch, db_dsn, db_conn, cli_config
+) -> None:
+    """#475: migration 0040 deletes the chunks of documents the old limit
+    cut, and they are found by nothing until the worker re-chunks them. This
+    is the one count that can be pending after it."""
+    from localmail.search.embed_worker import run_embed_worker_once
+
+    class _E:
+        name = "s"; model = "s"; dimension = 768
+        def embed_documents(self, t): return [[1.0] * 768 for _ in t]
+        def embed_query(self, t): return [0.5] * 768
+        def health_check(self): pass
+
+    _seed_text(db_conn, _seed_blob(db_conn, "unchunked"), "lightweight@1.0",
+               "some extracted text")
+    # A sentinel has no text to chunk, so it is never pending.
+    _seed_text(db_conn, _seed_blob(db_conn, "sentinel"), "type-skipped", "")
+    db_conn.commit()
+    assert _search_status(monkeypatch, db_dsn)["attachment_texts_unchunked"] == 1
+
+    run_embed_worker_once(db_conn, SearchConfig(), _E())
+    assert _search_status(monkeypatch, db_dsn)["attachment_texts_unchunked"] == 0
+
+
 def test_search_status_does_not_report_sentinel_blobs_as_pending(
     monkeypatch, db_dsn, db_conn, cli_config
 ) -> None:

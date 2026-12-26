@@ -160,6 +160,10 @@ def build_mcp_server(
             "(exclude a word, on every ordering). Required words and phrases "
             'are exact with `sort="date"`; the rank ordering also returns '
             "semantic neighbours. "
+            "A code or number that occurs only inside an attachment (a "
+            "booking reference, an invoice number) is found as a keyword; "
+            "the required words must all be in the message, or all in one "
+            "attachment, not split between them. "
             "Optional: omit it (or pass null) to "
             "search by filters alone, newest first — for example "
             "`has_attachment=true` for recent mail with attachments. "

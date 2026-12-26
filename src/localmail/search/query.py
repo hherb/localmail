@@ -104,6 +104,62 @@ def excluded_text(free_text: str) -> str:
     )
 
 
+@dataclass(frozen=True)
+class TermGroup:
+    """One OR-ed alternative of the free text: every ``required`` term must
+    match and no ``excluded`` term may. Terms are tokens as typed (a word,
+    or a ``"phrase"`` with its quotes), without their leading dashes."""
+    required: tuple[str, ...]
+    excluded: tuple[str, ...]
+
+
+def term_groups(free_text: str) -> list[TermGroup]:
+    """``free_text`` as the groups ``websearch_to_tsquery`` reads it into:
+    ``a b OR c -d`` is ``(a & b) | (c & !d)``, so two groups (#475).
+
+    For a matcher that cannot hand Postgres the whole query at once: the
+    attachment-text match tests each term against a document's chunks
+    separately, so it needs the query's structure, not just its text.
+
+    The rules are Postgres' own, checked on 18.4 and pinned against it by a
+    differential test. An ``or`` (any case) is the operator only when an
+    operand precedes it since the last operator and a token follows it;
+    otherwise it is a word (``or a``, ``a or``, the second one in ``a or or
+    b``). Any other token is an operand, even one with no word in it
+    (``...``), which then adds no term. Each leading dash negates once, so
+    ``--a`` requires ``a``. A group left with no term is not returned.
+
+    Known imprecision: an ``or`` glued to what follows (``or"b"``) is an
+    operator to Postgres and one word-token here.
+    """
+    tokens = _tokenize(free_text)
+    groups: list[TermGroup] = []
+    required: list[str] = []
+    excluded: list[str] = []
+    operand_seen = False  # since the last operator
+
+    def close_group() -> None:
+        if required or excluded:
+            groups.append(TermGroup(tuple(required), tuple(excluded)))
+        required.clear()
+        excluded.clear()
+
+    last = len(tokens) - 1
+    for i, (text, raw) in enumerate(tokens):
+        if _is_or(raw) and operand_seen and i < last:
+            close_group()
+            operand_seen = False
+            continue
+        operand_seen = True
+        term = raw.lstrip("-")
+        if not any(c.isalnum() for c in text):
+            continue
+        dashes = len(raw) - len(term)
+        (excluded if dashes % 2 else required).append(term)
+    close_group()
+    return groups
+
+
 _OPERATORS = {
     "from", "to", "subject", "after", "before", "has", "label",
     "account", "folder", "account_id", "folder_id", "lang",

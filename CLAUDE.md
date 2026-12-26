@@ -10,6 +10,16 @@ PostgreSQL database. **Read-only with respect to upstream**: localmail never
 deletes, modifies, or sends mail. Downstream agents consume the DB and the
 attachment tree without touching IMAP.
 
+Around that core: a sync daemon (`localmail run`: IDLE + poll per account, hot
+account reload), hybrid lexical + vector search over bodies and attachment
+text, an HTTPS server (`localmail serve`) carrying the `/v1` JSON API, the
+`/admin` operator UI and the `/mcp` MCP server (optionally its own OAuth 2.1
+authorization server), API keys for machine consumers, and a Tauri 2 +
+Svelte 5 desktop client under `gui/`. End-user docs are the HTML manual in
+`docs/manual/users/`; README.md is the operator reference; this file is the
+developer narrative, organised by subsystem, and each entry records *why*
+alongside what (issue numbers in parentheses).
+
 ## Stack (locked in)
 
 - Python ≥ 3.12, managed by `uv` (`uv sync`, `uv run …`).
@@ -152,10 +162,20 @@ uv run localmail backfill-internal-date [--account N] [--refetch]  # IMAP INTERN
 uv run localmail list-failed-extractions [--limit K]   # show blobs extraction skipped
 uv run localmail retry-failed-extractions      # re-attempt every failed extraction
 uv run localmail list-failed-fetches [--account N] [--limit K]   # UIDs whose BODY[] sync gave up on
-uv run localmail retry-failed-fetches [--account N] [--forget] [--dry-run]  # rewind uidnext to re-fetch them
+uv run localmail retry-failed-fetches [--account N] [--forget] [--older-than-days D] [--dry-run]  # rewind uidnext to re-fetch them
 uv run localmail sweep-blob-temps [--dry-run] [--max-age-seconds S]  # collect stranded blob temps
 uv run localmail estimate-upgrade [--format text|json]   # pre-flight size/duration for lock-heavy migrations
 # see docs/operations/upgrade-runbook.md
+uv run localmail embed-backfill [--no-progress]          # chunk + embed everything, then drain body_lang
+uv run localmail search-status [--format text|json]      # queue depths (see below)
+uv run localmail list-failed-embeddings [--limit K] [--format text|json]
+uv run localmail retry-failed-embeddings [--chunk-table …]
+uv run localmail search QUERY… [--account N]… [--folder F]… [--after D] [--before D] \
+    [--from S] [--to S] [--subject S] [--has-attachment] [--label L] [--smart] \
+    [--format text|json]   # flags compose AHEAD of the free text (#374)
+uv run localmail import PATH --account ARCHIVE_ACCOUNT --kind mbox|maildir   # sync, same runner as /admin/imports
+uv run localmail daemon status|reload|restart-account N   # Plane A (DB), works when externally supervised
+uv run localmail daemon start|stop|restart [--no-wait]    # Plane B, over serve's control socket
 # search-status reports Phase 2 attachment_text/attachment_chunks counts and
 # body_lang_populated / body_lang_pending / body_lang_declined; its four
 # blobs_{extracted,no_text,gave_up,pending} partition blobs_eligible, and
@@ -176,6 +196,9 @@ uv run localmail revoke-api-key NAME                   # kill the credential, ke
 uv run localmail remove-api-key NAME                   # delete the bot entirely
 uv run localmail grant-account USERNAME ACCOUNT_NAME   # per-user ACL (migration 0016)
 uv run localmail revoke-account USERNAME ACCOUNT_NAME
+uv run localmail add-api-user --admin USERNAME          # an admin (the /admin UI needs one)
+uv run localmail grant-admin USERNAME / revoke-admin USERNAME   # flip is_admin (service rows refused)
+uv run localmail revoke-admin-sessions USERNAME         # cut off every credential issued before now
 uv run localmail rotate-tls --cert PATH --key PATH
 uv run localmail serve [--bind 127.0.0.1] [--port 8443] \
                        [--tls-cert PATH] [--tls-key PATH] [--no-tls]
@@ -824,19 +847,32 @@ first is uv's documented resolution behaviour:
 
 ```
 src/localmail/
+  __main__.py       # `python -m localmail` → cli_entry.main (the supervisor's launch path)
   cli.py            # click CLI (commands)
   cli_entry.py      # console script: imports cli in a guard (#305)
+  daemon_cli.py     # `localmail daemon …` subgroup (2B.4), mounted on cli.main
+  cli_account_resolve.py # pure: Found / SeedThenUse / NotFound for a CLI account name (2A.2d)
+  cli_sync_toggle.py # pure: enable-account / disable-account planner (reject/noop/apply)
   cli_help_request.py # pure: is_help_request — keeps the version line off help (#307)
   cli_search_query.py # pure: compose_cli_query — flags ahead of the free text (#374)
   config.py         # pydantic models + TOML loader
   db.py             # connection pool + migration runner
-  secrets.py        # keyring wrapper
+  secrets.py        # dispatcher: the seven secret functions over the configured
+                    #   backend (keyring | file); configure() is called by load_config
+  secrets_store.py  # pure: username scheme, JSON encoding, mode_is_private,
+                    #   directory_exposure (#246)
+  secrets_file.py   # FileSecretStore — the 0600 file backend for headless hosts
+  secrets_migrate.py # pure planner for `migrate-secrets` (keyring → file)
+  account_names.py  # pure: account_name_error — blank / length / no ':' (#217)
+  account_seed.py   # init-db's TOML → DB account seed (plan_account_seed + seed_accounts)
   oauth_gmail.py    # OAuth2 desktop flow + token refresh
   imap_client.py    # open_connection() context manager (password / XOAUTH2)
   imap_dates.py     # pure: aware_internal_date — the one INTERNALDATE rule (#415)
   date_header.py    # pure: parse_date_header — one Date: read for date_sent
                     #   and date_local (#426)
   parser.py         # bytes -> ParsedMessage (pure; no IO; NUL-strip + empty->None)
+  header_block.py   # pure: one message's header occurrences in wire order —
+                    #   ?headers=full|list and parser._headers_dict share it (#379)
   pgtext.py         # pure: strip_nuls / strip_nuls_all — the one NUL rule
                     #   + replace_surrogates — the one lone-surrogate rule (#380)
   text_window.py    # pure: TextWindow/TextPage — character paging of stored text (slice D)
@@ -848,17 +884,56 @@ src/localmail/
   attachments.py    # write_attachments(conn, parsed, root) -> JSONB rows (content-addressable)
   blob_temps.py     # writer temp naming (new_temp_path) + its collector (sweep_blob_temps) (#237)
   fetch_retry.py    # bounded BODY[] hold (#222A) + give-up tombstones/rewind planner (#239)
+  uids.py           # pure UID arithmetic: archive allocation, checkpoint clamp,
+                    #   SEARCH windows (uid_search_specs, #472)
+  retry.py          # next_backoff (pure) + retry_with_backoff (stop-aware) (#133)
+  upgrade_estimate.py # `estimate-upgrade`: size/duration for lock-heavy migrations
   sync.py           # upsert_*, process_one_message, sync_mailbox, sync_account,
                     #   record_failed_message, retry_failed_messages, folders_to_sync
   worker.py         # WorkerContext shared by daemon threads
   idle.py           # run_inbox_idle_loop, _one_inbox_session, _idle_step
   poller.py         # run_poll_loop, _one_poll_pass
-  daemon.py         # Daemon class: signal handling, per-account thread spawn
+  daemon.py         # Daemon class: signal handling, per-account thread spawn,
+                    #   reconcile loop (hot reload) + daemon_commands drain
+  daemon_accounts.py # pure: account_config_from_row — DB row → AccountConfig (2A.2b)
+  daemon_reconcile.py # pure: plan_reconcile — spawn/teardown/respawn diff keyed
+                    #   on accounts.updated_at (2B.1)
+  heartbeat.py      # daemon_heartbeats writes + clears (2B.2, Plane A)
   shutdown_budget.py # remaining_seconds/supervisor_kill_after (pure) +
                     #   wind_down_threads — the one shutdown budget (#221 A)
-  api/search_projection.py # pure: HIT_FIELDS / fields_error / project_hit (slice E)
-  api/search_response.py # SearchResponse + search_response: the one /v1/search
+  importer/         # archive imports (2A.5): sources.py (mbox/maildir readers),
+                    #   paths.py ([imports].roots allowlist), job_state.py and
+                    #   ownership.py (pure), runner.py (run_import)
+  api/              # transport-free service library; every reader takes a
+                    #   keyword-only allowed_account_ids (per-user ACL, 0016)
+    auth.py         # login / tokens / API-key bearer verification
+    acl.py, ids.py, errors.py, client_ip.py   # ACL resolve, parse_int_id,
+                    #   APIError family, trusted-proxy XFF peeling
+    login_eligible_sql.py, revocation_sql.py  # one authority each (Rule 2, #241)
+    accounts.py, messages.py, attachments.py, browse.py, browse_cursor.py
+    search.py       # run_search: the /v1/search + MCP search gate
+    search_cursor.py # pool / keyset cursor codec + resolve_cursor_plan (#308, #327)
+    search_projection.py # pure: HIT_FIELDS / fields_error / project_hit (slice E)
+    search_response.py # SearchResponse + search_response: the one /v1/search
                     #   response constructor, refusing a mock page (#358)
+    conditional.py, range_requests.py   # pure ETag / Range rules (#54, #59)
+    sanitize.py     # nh3 HTML sanitiser for message bodies
+    admin/          # admin-only services: accounts, users, api_keys (+
+                    #   api_key_names), imports, daemon, oauth (+ oauth_state),
+                    #   auth, csrf, session_tokens
+  serve/            # FastAPI wrapper (`localmail serve`)
+    app.py          # create_app: pool, routers, MCP mount, supervisor
+    routes/         # /v1: auth, accounts, messages, attachments (+ blob_response),
+                    #   search, changes, version
+    request_validation.py # ProblemJsonValidationRoute — 422 → problem+json 400 (#370)
+    admin/          # /admin HTMX panels + /v1/admin JSON routers, forms, CSRF
+    oauth/          # MCP AS consent screens + DCR rate-limit guard
+    daemon_supervisor.py, daemon_control_socket.py   # Plane B (2B.4/2B.5)
+    tls.py, middleware.py
+  mcp/              # MCP server mounted at /mcp: server.py (FastMCP tools),
+                    #   tools.py (transport-free wrappers), auth.py (opaque
+                    #   bearer verifier), discovery.py (RFC 9728), oauth/ (the
+                    #   opt-in authorization server, incl. resource_indicator.py)
   search/           # hybrid search subsystem (Phases 1 + 2)
     __init__.py     # public API: create_searcher, Searcher, SearchPage, SearchResult
     arms.py         # retrieval arms: arm_bm25_messages, arm_bm25_chunks, arm_vector_chunks, arm_vector_attachment_chunks
@@ -888,6 +963,8 @@ src/localmail/
     rewriter.py     # Phase 4 --smart: build_rewrite_prompt/parse_rewrite_response/apply_rewrite (pure) + PEP562 back-compat re-exports
     rewriter_backends.py # _HttpJsonRewriter base + Ollama/OpenAI/Anthropic backends + build_rewriter() factory
     rewriter_url.py # pure: base_url_error — the one base-URL rule (#235)
+    rewrite_cache.py # bounded thread-safe LRU+TTL cache of --smart rewrites
+    rewrite_status.py # pure: rewrite_status / rewrite_note_code (#175, #176)
     searcher.py     # Searcher orchestrator, rrf_fuse(), make_snippet(), SearchResult
     sort_axes.py    # pure: SortMode/SortOrder, their defaults, and
                     #   resolve_sort/sort_applicability_error — one
@@ -913,7 +990,12 @@ src/localmail/
                     #   in the lexical match; must equal 0038's index (#426, #429)
                     #   + NAME_CONTAINS_SQL, the attachment_name: filter
     hit_dates.py    # date_local: each hit's Date: on the sender's clock (#426)
-migrations/         # 0001_init.sql … 0039_drop_messages_headers_gin.sql (0023_daemon_heartbeats.sql also applied)
+migrations/         # 0001_init.sql … 0039_drop_messages_headers_gin.sql
+gui/                # Tauri 2 + Svelte 5 desktop client (see gui/README.md and
+                    #   "Desktop GUI admin mode" below); Rust in gui/src-tauri
+docs/               # manual/users/ (end-user HTML manual), mcp-usage.md,
+                    #   operations/ (runbooks), superpowers/{specs,plans},
+                    #   handoffs/ (per-session notes)
 tests/
   acceptance/       # standalone eval harnesses — FIVE (run_recall_eval.py,
                     # run_attachment_eval.py, run_rrf_k_sweep.py,
@@ -921,7 +1003,13 @@ tests/
                     # browse_explain_lib.py is a library, not an entry point;
                     # probe_docling_ocr.py is a no-DB OCR before/after probe
     _harness_lock.py  # harness_db_lock + the AST rule requiring it (#337)
-  conftest.py       # memory_keyring fixture, db_dsn/db_conn fixtures
+  conftest.py       # memory_keyring fixture, db_dsn/db_conn fixtures,
+                    #   close_leaked_pools (#321), db_session_lock (#335)
+  _db_session_lock.py # one pytest session per test database (#335)
+  _pool_leaks.py    # pool seams + the rules that keep them patched (#321)
+  _snippet_width_rules.py # AST rule: no hand-written snippet-width check (#390)
+  _search_response_fakes.py # real search_response(...) pages for MCP fakes (#358)
+  _fake_google_oauth.py, _attachment_corpus.py
   _eml.py           # MIME fixture builders (no .eml files on disk)
   _fake_imap.py     # in-memory IMAP fake with IDLE support
   _gated_supervisor.py  # DaemonSupervisor whose stop() parks — busy-guard pins
@@ -944,11 +1032,21 @@ User-facing config lives at `~/.config/localmail/config.toml` (override with
 
 ## Schema essentials
 
-Tables: `accounts`, `mailboxes`, `messages`, `message_labels`,
-`attachment_blobs`, `attachment_text`, `attachment_chunks`,
-`failed_messages`, `failed_extractions`, `transient_extractions`,
-`api_users`, `api_tokens`, `channel_subscriptions`, `transient_fetches`,
-`user_accounts`, `schema_migrations`. Migration `0020_accounts_canonical.sql`
+Tables (grouped; every `CREATE TABLE` across `migrations/`):
+
+- **Mail:** `accounts`, `mailboxes`, `messages`, `message_labels`,
+  `attachment_blobs`, `failed_messages`, `transient_fetches`, `import_jobs`.
+- **Search:** `message_chunks`, `attachment_text`, `attachment_chunks`,
+  `embedding_models`, `failed_chunkings`, `failed_embeddings`,
+  `failed_extractions`, `transient_extractions`.
+- **API / auth:** `api_users`, `api_tokens`, `api_login_attempts`,
+  `user_accounts`, `channel_subscriptions`.
+- **MCP OAuth AS:** `oauth_clients`, `oauth_authorization_codes`,
+  `oauth_refresh_tokens`, `oauth_registration_attempts`.
+- **Daemon control:** `daemon_heartbeats`, `daemon_commands`.
+- `schema_migrations`.
+
+Migration `0020_accounts_canonical.sql`
 extended `accounts` with `folder_allow`, `folder_deny`, `folder_deny_flags`,
 `sync_enabled`, `updated_at`, lifted the `NOT NULL` constraint from
 `imap_host`/`imap_port`, widened `auth_method` to include `'archive'`, and
@@ -3560,10 +3658,23 @@ for the full design.
   IDLE/poll workers use `ctx.account_id` and no longer call `upsert_account`.
   Per-account `poll_seconds` TOML overrides are no longer honoured
   by the daemon (no DB column); the daemon-wide `cfg.daemon.poll_seconds`
-  applies to every account. **The account set is read once at `Daemon.__init__`**
-  (a one-shot `psycopg.connect`, before the pool opens, since pool sizing
-  depends on the count) — admin-UI/CLI account changes take effect on the next
-  daemon restart, not live; hot reload is deferred to daemon control (2B).
+  applies to every account. **The initial account set is read at
+  `Daemon.__init__`** (a one-shot `psycopg.connect`, before the pool opens,
+  since pool sizing depends on the count). **Changes after that are picked up
+  live (2B.1, superseding the "next restart" wording this entry used to
+  carry):** `run_forever` reconciles every `[daemon] reload_seconds` (default
+  30) through the pure `daemon_reconcile.plan_reconcile`, which diffs the
+  running bundles against the DB keyed on `accounts.updated_at` and spawns,
+  tears down or respawns accordingly — so a config edit or a credential touch
+  that bumps `updated_at` respawns that account's threads. It also drains
+  `daemon_commands` (`reload-now`, `restart-account`, `drain-stop`, 2B.3) at
+  the top of each tick, and a dedicated autocommit connection `LISTEN`s on
+  `daemon_commands` so an enqueue wakes the loop at once
+  (`command_listen_enabled`, `command_listen_poll_seconds`). Heartbeats
+  (`heartbeat.py`, 2B.2) are what `GET /v1/admin/daemon` and
+  `localmail daemon status` report as liveness. The pool is resized after a
+  reconcile that changes the account count (`Daemon._resize_pool`), unless
+  `daemon.pool_max_size` pins it.
   **Sub-plan 2A.2d shipped (DB-canonical CLI):** `list-accounts`,
   `add-account`, `oauth-login`, `remove-account`, and the one-shot `localmail
   sync` now read/write the `accounts` table via `api.admin.accounts` instead of
@@ -6972,8 +7083,14 @@ agents. Mounted into the existing `serve` FastAPI app at `/mcp` over
 - **Wiring**: `FastMCP(token_verifier=…, auth=AuthSettings(issuer_url,
   resource_server_url, required_scopes=[]), stateless_http=True,
   json_response=True, streamable_http_path="/")`, mounted at `/mcp` in
-  `create_app` (gated by `enable_mcp` **and** the importable `[mcp]` extra; if
-  the extra is absent, `serve` runs and logs an INFO skip line). The session
+  `create_app` (gated by `enable_mcp`; `_try_build_mcp`'s `ImportError` branch
+  logs a skip line). **That branch does not make the extra optional for
+  `serve`**: `serve/app.py` imports `serve.oauth.registration_guard` at module
+  load, which imports `localmail.mcp.oauth`, whose package `__init__` imports
+  `mcp/server.py` and so the `mcp` SDK — so without `--extra mcp`, `serve`
+  fails with `ModuleNotFoundError: mcp` even when `[mcp] enabled = false`
+  (the operational note in `docs/operations/macos-launchd-install.md`). The
+  daemon (`run`) does not need it. The session
   manager is started in the app lifespan (`async with
   mcp_server.session_manager.run()`).
 - **Config** `McpConfig` (`localmail.config`, `[mcp]`): `enabled` (default
@@ -8065,7 +8182,12 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
 ## Known gaps / non-goals (deliberate)
 
 - No write path to IMAP (no sending, no flag changes, no deletion).
-- No web UI / API — downstream agents read directly.
+- No mail-reading web UI. The surfaces are the CLI, the `/admin` operator UI
+  (accounts, users, API keys, imports, daemon — no message reading), the
+  `/v1` HTTPS API, the `/mcp` server, and the desktop GUI (`gui/`), which is
+  where mail is read. Downstream agents may still read Postgres directly.
+- No server-side message writes through `/v1` or MCP: both are read-only over
+  the archive (admin routes manage configuration, not mail).
 - No multi-host clustering — single-host daemon.
 - Gmail "In production" OAuth verification is not pursued; the project stays in
   "Testing" mode with the user as an explicit Test User.

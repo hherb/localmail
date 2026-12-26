@@ -49,8 +49,8 @@
     </header>
 
     <h2>What the daemon does</h2>
-    <p>For each account in <code>config.toml</code>, the daemon spawns
-    <strong>two threads</strong>:</p>
+    <p>For each live account in the database whose syncing is enabled, the
+    daemon spawns <strong>two threads</strong>:</p>
     <ul>
       <li>An <strong>IDLE</strong> thread that subscribes to INBOX and
         receives push notifications when new mail arrives. RFC 2177 caps an
@@ -63,7 +63,16 @@
     <p>Both threads share a Postgres connection pool and a
     <code>threading.Event</code> stop signal. On any failure they reconnect
     with exponential backoff (1 s → 60 s cap). SIGTERM / SIGINT shut them
-    down cleanly.</p>
+    down cleanly. If Postgres isn't reachable yet when the daemon starts (for
+    example, it is still booting), the daemon waits and retries instead of
+    crashing.</p>
+
+    <p><strong>Account changes are picked up while it runs.</strong> Add,
+    remove, pause, or resume an account, or change its credentials, and the
+    running daemon converges within <code>[daemon] reload_seconds</code>
+    (default 30 s) &mdash; no restart needed. To apply a change at once, run
+    <code>localmail daemon reload</code> (see <a href="#control">Control a
+    running daemon</a>).</p>
 
     <h2>Run it in the foreground</h2>
     <pre><code>localmail run</code></pre>
@@ -71,8 +80,8 @@
     account connects. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it cleanly.</p>
 
     <p>Common flags:</p>
-    <pre><code>localmail run --log-level debug     # verbose
-localmail run --no-ssl              # plain IMAP for dev mail servers</code></pre>
+    <pre><code>localmail run --log-level DEBUG     # verbose (DEBUG, INFO, WARNING, ERROR)
+localmail run --no-ssl              # plain IMAP, for local test mail servers only</code></pre>
 
     <h2>Run it as a background service</h2>
 
@@ -103,13 +112,13 @@ journalctl --user -u localmail.service -f          # live logs</code></pre>
 
     <div class="callout warn">
       <span class="label">Keyring access on headless servers</span>
-      <p>On a headless Linux server with no logged-in graphical session,
-      the Secret Service daemon may not be running, so localmail can't
-      read passwords from the keyring. Two options: install
-      <code>gnome-keyring</code> + <code>dbus-x11</code> and run it under
-      <code>dbus-run-session</code>, or store credentials with a different
-      backend (e.g. <code>keyrings.cryptfile</code>) configured via
-      <code>~/.local/share/python_keyring/keyringrc.cfg</code>.</p>
+      <p>A user service that starts at boot (with
+      <code>loginctl enable-linger</code>) runs with nobody logged in, so the
+      login keyring stays locked and the daemon can't read its passwords
+      &mdash; it fails and restarts over and over. On such a host, set
+      <code>[secrets] backend = "file"</code> and copy your secrets across
+      with <code>localmail migrate-secrets</code>. See
+      <a href="../setup/install.html#headless">Headless servers</a>.</p>
     </div>
 
     <h3>Linux — systemd (system service)</h3>
@@ -152,7 +161,9 @@ tail -f /tmp/localmail.out.log /tmp/localmail.err.log</code></pre>
     <code>config.toml</code>:</p>
     <pre><code>[daemon]
 idle_renew_seconds = 600    # re-issue IDLE well inside the 29-minute RFC 2177 limit
-poll_seconds       = 300    # poll non-INBOX folders every 5 minutes</code></pre>
+poll_seconds       = 300    # poll non-INBOX folders every 5 minutes
+reload_seconds     = 30     # re-read accounts this often (hot reload)
+imap_timeout_s     = 60     # give up on a silent IMAP connection after this</code></pre>
 
     <table>
       <tr>
@@ -174,6 +185,13 @@ poll_seconds       = 300    # poll non-INBOX folders every 5 minutes</code></pre
         <td>More responsive non-INBOX folders; more IMAP server load. Don't
           go below 60 s on hosted providers.</td>
       </tr>
+      <tr>
+        <td><code>imap_timeout_s</code></td>
+        <td>Tolerates a server that goes quiet for a long time mid-command
+          (e.g. Gmail searching a huge All Mail folder). Raise it if an
+          account keeps reconnecting.</td>
+        <td>A dead network connection is noticed sooner.</td>
+      </tr>
     </table>
 
     <h2>What to expect in the logs</h2>
@@ -187,6 +205,47 @@ INFO  [work-fastmail] idle: re-issuing after 600s</code></pre>
     <p>WARNINGs are surfaced for transient problems (connection blip,
     backend error). ERRORs indicate a stuck connection or persistent
     auth failure — the daemon will back off and keep retrying.</p>
+
+    <h2 id="control">Control a running daemon</h2>
+    <p>The <code>localmail daemon</code> commands talk to a running daemon
+    without restarting it:</p>
+    <table>
+      <tr><th>Command</th><th>What it does</th></tr>
+      <tr><td><code>localmail daemon status</code></td>
+        <td>Process state plus one line per worker thread: what it's doing,
+          and when it last checked in (its <em>heartbeat</em>). A heartbeat
+          older than <code>[daemon] heartbeat_stale_seconds</code> (default
+          120 s) means that worker is stuck.</td></tr>
+      <tr><td><code>localmail daemon reload</code></td>
+        <td>Re-read the account list now instead of waiting for the next
+          reload.</td></tr>
+      <tr><td><code>localmail daemon restart-account NAME</code></td>
+        <td>Tear down and restart one account's threads &mdash; useful for a
+          wedged connection.</td></tr>
+      <tr><td><code>localmail daemon start</code> / <code>stop</code> /
+          <code>restart</code></td>
+        <td>Start or stop the daemon process itself. Only works when
+          <code>localmail serve</code> is running and owns the daemon (see
+          below). Waits until the daemon has settled; add
+          <code>--no-wait</code> to return at once.</td></tr>
+    </table>
+
+    <h3>Who owns the daemon process?</h3>
+    <p>There are two ways to run the daemon, set by
+    <code>[serve] supervise_daemon</code>:</p>
+    <ul>
+      <li><strong>Supervised by <code>serve</code></strong>
+        (<code>supervise_daemon = true</code>, the default). When you run
+        <code>localmail serve</code>, it can start <code>localmail run</code>
+        as a child process. Start it with <code>localmail daemon start</code>
+        or the <a href="../admin/index.html">admin UI's</a> Daemon panel.</li>
+      <li><strong>External</strong> (<code>supervise_daemon = false</code>).
+        You run <code>localmail run</code> yourself under systemd or launchd,
+        as shown above. <code>status</code>, <code>reload</code> and
+        <code>restart-account</code> still work; <code>start</code>,
+        <code>stop</code> and <code>restart</code> refuse with a note, because
+        the init system owns the process.</li>
+    </ul>
 
     <h2>Search workers</h2>
     <p>Two more threads run alongside the IMAP threads, gated by config
@@ -214,6 +273,14 @@ INFO  [work-fastmail] idle: re-issuing after 600s</code></pre>
       <li>Closes IMAP connections and the Postgres pool.</li>
       <li>Exits with status 0.</li>
     </ol>
+    <p>The whole wind-down shares one time budget,
+    <code>[daemon] shutdown_grace_seconds</code> (default 30 s); if it runs
+    out the daemon logs a warning saying so, which is your cue to raise
+    it.</p>
+    <p>If a worker ever seems stuck (its heartbeat goes stale while the daemon
+    stays up), <code>kill -USR1 &lt;daemon pid&gt;</code> writes every
+    thread's stack trace to the daemon's error log without stopping it.
+    Capture that before restarting &mdash; it shows what was stuck.</p>
     <p>If you ever need a forced exit, send SIGKILL — the SAVEPOINT
     discipline means the database stays consistent, you just lose the
     in-flight batch (up to 50 messages).</p>

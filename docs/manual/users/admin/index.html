@@ -44,8 +44,8 @@
       <h1>The admin web UI</h1>
       <p class="lede">Once <code>localmail serve</code> is running, an
       administrator can manage the whole instance from a browser — accounts,
-      the sync daemon, archive imports, and API users — without touching the
-      CLI or <code>config.toml</code>.</p>
+      the sync daemon, archive imports, users, and API keys — without touching
+      the CLI or <code>config.toml</code>.</p>
     </header>
 
     <h2>What the admin UI is for</h2>
@@ -97,7 +97,10 @@ state_signing_key   = "&lt;paste another generated key&gt;"</code></pre>
         <p>Browse to <code>https://localhost:8443/admin/</code> and sign in.
         For localhost-only use you can run with
         <code>--no-tls --bind 127.0.0.1</code> and use
-        <code>http://</code> instead.</p>
+        <code>http://</code> instead &mdash; but then also set
+        <code>cookie_secure = false</code> under <code>[serve]</code>, or the
+        browser will refuse the session cookie and you can't stay signed
+        in.</p>
       </li>
     </ol>
 
@@ -111,8 +114,9 @@ state_signing_key   = "&lt;paste another generated key&gt;"</code></pre>
       <figcaption>The <code>/admin/login</code> screen.</figcaption>
     </figure>
 
-    <p>After signing in you land on the dashboard, which links to the four
-    management areas. The top nav bar is present on every admin page.</p>
+    <p>After signing in you land on the dashboard, which links to the five
+    management areas: Accounts, Daemon, Imports, Users, and API keys. The top
+    nav bar is present on every admin page.</p>
     <figure class="shot">
       <img src="../assets/admin/admin-dashboard.png" alt="Admin dashboard with links to Accounts, Daemon, Imports, and Users">
       <figcaption>The dashboard after signing in.</figcaption>
@@ -165,12 +169,20 @@ state_signing_key   = "&lt;paste another generated key&gt;"</code></pre>
         localised <code>[Gmail]/Bin</code>.</li>
     </ul>
 
-    <div class="callout warn">
-      <span class="label">Account changes need a daemon restart</span>
-      <p>The running daemon reads its account set on a periodic reload, but
-      brand-new accounts and credential changes take full effect after the
-      daemon re-reads — use the <strong>Daemon</strong> panel's
-      <em>Reload&nbsp;now</em>, or restart it.</p>
+    <p>The accounts list also has a <strong>Credentials</strong> area for
+    storing a password and a <strong>Test connection</strong> button, which
+    logs in live and lists the account's folders. A wrong host, port,
+    password, DNS name or certificate shows up as a readable error beside the
+    button. Account names are fixed once created (and may not contain
+    <code>:</code>), so renaming means recreating.</p>
+
+    <div class="callout">
+      <span class="label">When account changes take effect</span>
+      <p>No restart is needed. The running daemon re-reads its account set
+      every <code>[daemon] reload_seconds</code> (default 30 s), so new
+      accounts, paused or resumed ones, and changed credentials are picked up
+      within half a minute. Use the <strong>Daemon</strong> panel's
+      <em>Reload&nbsp;now</em> to apply them immediately.</p>
     </div>
 
     <h2>Daemon</h2>
@@ -225,11 +237,18 @@ state_signing_key   = "&lt;paste another generated key&gt;"</code></pre>
         <code>/admin</code>.</li>
       <li><strong>Set password</strong> — reset without knowing the old one
         (admin override).</li>
-      <li><strong>Revoke sessions</strong> — invalidate every outstanding admin
-        cookie for that user immediately.</li>
+      <li><strong>Revoke sessions</strong> — immediately cut off every
+        credential the user holds: admin browser sessions, desktop-app and API
+        tokens, MCP tokens, and OAuth tokens. Signing in again afterwards
+        works normally.</li>
       <li><strong>Disable</strong> — keep the row but block all logins.</li>
       <li><strong>Delete user</strong> — remove the user and all their tokens.</li>
     </ul>
+
+    <p>Users tagged <strong>API key</strong> are bots created on the API keys
+    panel (see below), not people. They are listed so you can see and edit
+    their account access, but they can't sign in, so their password-reset and
+    admin controls are disabled.</p>
 
     <div class="callout">
       <span class="label">Lock-out guards</span>
@@ -238,15 +257,46 @@ state_signing_key   = "&lt;paste another generated key&gt;"</code></pre>
       enforced server-side, so a hand-crafted request hits them too.</p>
     </div>
 
+    <h2>API keys</h2>
+    <p>The <strong>API keys</strong> panel issues keys for <em>programs</em>
+    &mdash; a script, a cron job, an AI agent &mdash; that should read the
+    archive without a person's password. Give the key a name, tick the
+    accounts it may read, and click <strong>Create key</strong>.</p>
+    <ul>
+      <li><strong>The key is shown once.</strong> Copy it immediately; only a
+        hash is stored, so it can never be displayed again.</li>
+      <li><strong>Keys never expire.</strong> The program sends it as
+        <code>Authorization: Bearer &lt;key&gt;</code> to the
+        <code>/v1</code> API or the <a href="../agents/index.html">MCP
+        server</a>, and keeps using the same key.</li>
+      <li><strong>Read-only, and never admin.</strong> A key reads only the
+        accounts it was granted and can never reach an admin screen or admin
+        API &mdash; a leaked key can't create more keys or change
+        accounts.</li>
+      <li><strong>Revoke key</strong> kills the credential but keeps the bot
+        and its account grants; creating a key under the same name again is
+        how you rotate it. <strong>Delete</strong> removes the bot and its
+        grants entirely.</li>
+      <li>Re-using an existing bot's name only <em>adds</em> the ticked
+        accounts. To take an account away, use
+        <code>localmail revoke-account NAME ACCOUNT</code>.</li>
+    </ul>
+    <p>The table shows each key's status. <em>Not authenticating</em> means the
+    key exists but is currently refused: either its bot was disabled on the
+    Users panel (re-enable it there), or its sessions were revoked after the
+    key was made (revoke and create a new key). The same operations are
+    available from the CLI &mdash; see
+    <a href="../cli-use/index.html">Use the CLI</a>.</p>
+
     <h2>Security notes</h2>
     <ul>
       <li>TLS is on by default. <code>--no-tls</code> is accepted only when
         bound to <code>127.0.0.1</code>.</li>
       <li>Every mutating action carries a method-bound CSRF token, so a token
         minted for one action can't be replayed against another.</li>
-      <li>The admin session cookie is scoped so only <code>/admin/*</code>
-        routes read it; the machine API at <code>/v1/*</code> authenticates
-        with bearer tokens only.</li>
+      <li>The admin session cookie is read only by the admin screens and their
+        JSON twins under <code>/v1/admin/*</code>; the rest of the machine API
+        at <code>/v1/*</code> authenticates with bearer tokens only.</li>
       <li>Login attempts are rate-limited and audited in Postgres. Behind a
         reverse proxy, set <code>[auth].trusted_proxies</code> so the per-IP
         limit sees the real client address.</li>

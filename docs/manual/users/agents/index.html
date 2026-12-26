@@ -61,17 +61,20 @@
     <div class="callout">
       <span class="label">Same boundary as the desktop app</span>
       <p>MCP reuses the API-user and per-account ACL model. An agent is just
-      another user: it logs in with a username + password, and only ever sees
-      the accounts you've granted it. Give an assistant its own user so you can
-      revoke it independently.</p>
+      another user, or an API key, and only ever sees the accounts you've
+      granted it. Give each assistant its own user or key so you can revoke it
+      independently.</p>
     </div>
 
     <h2>Set it up</h2>
     <ol class="steps">
       <li>
         <h3>Install the optional extra.</h3>
-        <p>The MCP server is behind an opt-in dependency:</p>
-        <pre><code>uv sync --extra mcp</code></pre>
+        <p>The MCP server is behind the opt-in <code>mcp</code> extra. If you
+        followed the <a href="../setup/install.html">install page</a> it is
+        already there. From a source checkout, name <em>both</em> extras
+        &mdash; <code>uv sync</code> removes any extra you leave out:</p>
+        <pre><code>uv sync --extra extraction --extra mcp</code></pre>
         <p>Without it, <code>serve</code> still runs — it just logs a line
         noting the MCP mount was skipped.</p>
       </li>
@@ -83,17 +86,22 @@ enabled = true</code></pre>
         <code>enabled = true</code>.</p>
       </li>
       <li>
-        <h3>Create an agent user and grant accounts.</h3>
+        <h3>Get a bearer token for the agent.</h3>
+        <p><strong>Easiest: an API key.</strong> It never expires, reads only
+        the accounts you grant, and can never reach admin functions:</p>
+        <pre><code>localmail add-api-key my_agent --grant horst-gmail --grant work-fastmail
+# lmk_…   (printed once — copy it now)</code></pre>
+        <p>You can also create one on the
+        <a href="../admin/index.html">admin UI's</a> API keys panel. Never
+        send an API key to <code>/v1/auth/refresh</code> or
+        <code>/v1/auth/logout</code>; both refuse it, and the agent should
+        just keep using the same key.</p>
+        <p><strong>Alternatively, a user login.</strong> Create a user, grant
+        accounts (a new user sees no mail until you do), and log in to get a
+        token that expires:</p>
         <pre><code>localmail add-api-user agent
 localmail grant-account agent horst-gmail
-localmail grant-account agent work-fastmail</code></pre>
-        <p>A new user sees no mail until you grant accounts.</p>
-      </li>
-      <li>
-        <h3>Get a bearer token.</h3>
-        <p>The agent authenticates with an opaque bearer token obtained by
-        logging in. Against a running server:</p>
-        <pre><code>curl -sk https://localhost:8443/v1/auth/login \
+curl -sk https://localhost:8443/v1/auth/login \
   -H 'content-type: application/json' \
   -d '{"username": "agent", "password": "…"}'
 # → {"token": "…", "expires_at": "…"}</code></pre>
@@ -118,9 +126,12 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
       browser login + consent screen and receives its own token, no
       hand-pasting. It's opt-in — set
       <code>[mcp].authorization_server_enabled = true</code> (which also
-      requires <code>[serve].state_signing_key</code>). Either way the token is
-      still scoped to the user's per-account grants, and access stays
-      read-only.</p>
+      requires <code>[serve].state_signing_key</code>), and set
+      <code>[mcp].resource_server_url</code> to the address clients use to
+      reach the server (for example <code>https://mail.example.org:8443</code>).
+      Either way the token is still scoped to the user's per-account grants,
+      and access stays read-only. API-key bots can't use this flow; it is for
+      people signing in.</p>
     </div>
 
     <h2>What the agent can do</h2>
@@ -128,14 +139,28 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
     <table>
       <tr><th>Tool</th><th>What it does</th></tr>
       <tr><td><code>search</code></td><td>Hybrid lexical + vector search over
-        the archive — the default "find mail about X". Supports the same
-        filters as the CLI, pagination, and <code>smart=true</code>.</td></tr>
+        the archive — the default "find mail about X". Takes the same query
+        syntax as the CLI (operators, <code>OR</code>, <code>"phrases"</code>,
+        <code>-exclusions</code>), structured filters (accounts, folders,
+        dates, sender, recipient, subject, attachment file name,
+        attachments yes/no, language), <code>sort</code>
+        (<code>rank</code> or <code>date</code>) with <code>sort_order</code>
+        (<code>desc</code> or <code>asc</code> for oldest first, date order
+        only), paging via <code>cursor</code>, and
+        <code>smart=true</code>.</td></tr>
       <tr><td><code>list_messages</code></td><td>Date-ordered browse, newest
         first, when there's no query — "show me recent mail".</td></tr>
-      <tr><td><code>get_message</code></td><td>Fetch one message's headers,
-        body, and attachment list by ID.</td></tr>
+      <tr><td><code>get_message</code></td><td>Fetch one message's body and
+        attachment list by ID. <code>headers</code> picks how much header
+        detail comes back: <code>compact</code> (default, none),
+        <code>full</code> (grouped by name), or <code>list</code> (every header
+        in its original order &mdash; useful for a <code>Received</code>
+        chain).</td></tr>
       <tr><td><code>get_attachment</code></td><td>Read an attachment's
-        <strong>extracted text</strong> or its metadata — never raw bytes.</td></tr>
+        <strong>extracted text</strong> (<code>mode="text"</code>) or its
+        metadata (<code>mode="metadata"</code>) — never raw bytes. Text is
+        only available once the extract worker has processed the
+        file.</td></tr>
       <tr><td><code>list_accounts</code></td><td>Enumerate the accounts this
         agent is allowed to read.</td></tr>
     </table>
@@ -153,15 +178,27 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
     in the repository.</p>
 
     <h2 id="smarter-queries">Smarter queries with <code>--smart</code></h2>
-    <p>Search has an optional layer that runs your query through a <strong>local
-    LLM</strong> (via <a href="https://ollama.com/">Ollama</a>) before
-    retrieval. The model rewrites the free text for better recall, expands it
-    with related terms, and pulls natural-language constraints out into proper
-    filters — turning <em>"that invoice grandma sent me last spring"</em> into a
-    cleaner query with a date range and a sender hint.</p>
+    <p>Search has an optional layer that runs your query through an
+    <strong>LLM</strong> before retrieval. The model rewrites the free text
+    for better recall, expands it with related terms, and pulls
+    natural-language constraints out into proper filters — turning
+    <em>"that invoice grandma sent me last spring"</em> into a cleaner query
+    with a date range and a sender hint. Filters you typed yourself always
+    win; the model only fills in the ones you left empty.</p>
 
-    <p>It's opt-in and runs entirely on your own machine — nothing leaves your
-    network. From the CLI:</p>
+    <p>It's opt-in. By default it uses a <strong>local</strong> model through
+    <a href="https://ollama.com/">Ollama</a>, so nothing leaves your machine.
+    (You can point it at an OpenAI-compatible or Anthropic cloud model
+    instead with <code>rewriter_backend</code>; your query text is then sent
+    to that provider.) To set up the local default, install Ollama, pull the
+    model, and switch the feature on:</p>
+    <pre><code>ollama pull granite4.1:3b-q8_0</code></pre>
+    <pre><code>[search]
+rewriter_enabled_by_default = true
+rewriter_backend = "ollama"
+rewriter_model   = "granite4.1:3b-q8_0"
+ollama_host      = "http://localhost:11434"</code></pre>
+    <p>Then, from the CLI:</p>
     <pre><code>localmail search "invoice from grandma last spring" --smart</code></pre>
     <p>Agents get the same behaviour by passing <code>smart=true</code> to the
     <code>search</code> tool. Either way, the response reports what happened via
@@ -171,11 +208,13 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
       <tr><td><code>applied</code></td><td>The rewrite ran and shaped the
         query.</td></tr>
       <tr><td><code>unavailable</code></td><td>Smart was requested but no
-        rewriter is configured (e.g. the LLM isn't running). The plain query
-        ran instead.</td></tr>
-      <tr><td><code>failed</code></td><td>The rewrite was attempted but errored;
-        the plain query ran. A <code>rewrite_note</code> carries an actionable
-        detail (e.g. which model to pull).</td></tr>
+        rewriter is configured (the feature is switched off, or its settings
+        are incomplete, such as a missing API key). The plain query ran
+        instead.</td></tr>
+      <tr><td><code>failed</code></td><td>The rewrite was attempted but errored
+        &mdash; the LLM wasn't reachable, the model isn't pulled, or it
+        answered nonsense. The plain query ran. A <code>rewrite_note</code>
+        carries an actionable detail (e.g. which model to pull).</td></tr>
       <tr><td><code>not_requested</code> / <code>not_attempted</code></td>
         <td>Smart was off, or this was a continuation page (rewrite only
         happens on page 1).</td></tr>
@@ -183,10 +222,11 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
 
     <div class="callout tip">
       <span class="label">Graceful by design</span>
-      <p>If the local LLM isn't available, <code>--smart</code> never fails your
-      search — it quietly falls back to the ordinary query and tells you it did.
-      You need a running Ollama with the configured model pulled for the rewrite
-      to actually apply.</p>
+      <p>If the LLM is down or slow, <code>--smart</code> never fails your
+      search — it falls back to the ordinary query and says so (on the CLI, a
+      one-line <code>note:</code>). The one exception is the CLI with the
+      feature switched off entirely: there <code>--smart</code> stops with an
+      error, so you notice the missing configuration.</p>
     </div>
 
     <div class="page-nav">

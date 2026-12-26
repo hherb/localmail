@@ -71,6 +71,11 @@
         it sorts correctly in your archive.</td></tr>
       <tr><td>Formats</td><td><code>mbox</code> (a single file) and
         <code>maildir</code> (a directory of one-file-per-message).</td></tr>
+      <tr><td>Folder name</td><td>Imported mail goes into a folder named after
+        the source's file name without its extension, so
+        <code>2023/Inbox.mbox</code> and <code>2024/Inbox.mbox</code> both land
+        in <code>Inbox</code>. That's safe: the second import simply carries
+        on after the first.</td></tr>
     </table>
 
     <h2>Before you import</h2>
@@ -78,9 +83,10 @@
       <li>
         <h3>Create an archive account.</h3>
         <p>From the <a href="../admin/index.html">admin UI</a> (Accounts → New
-        account → auth method <code>archive</code>), or by adding an
-        <code>archive</code> account to <code>config.toml</code> and running
-        <code>localmail init-db</code>. Give it a memorable name like
+        account → auth method <code>archive</code>), or from the
+        <a href="../desktop-app/index.html">desktop app's</a> admin mode. An
+        archive account can't be declared in <code>config.toml</code>, and an
+        import won't create one for you. Give it a memorable name like
         <code>family-archive</code>.</p>
       </li>
       <li>
@@ -109,7 +115,11 @@ localmail import /home/you/mail-archives/old-maildir \
     may run at a time (a database busy-guard prevents two concurrent imports
     from racing). Like every other localmail operation, a single unparseable
     message is isolated and counted under <code>failed</code> rather than
-    aborting the whole run.</p>
+    aborting the whole run; <code>localmail list-failed</code> and
+    <code>retry-failed</code> work on those messages as for synced mail. If
+    the job as a whole fails (for example a database error), the command
+    prints the reason and exits with status 1. Re-run it &mdash; the import is
+    idempotent.</p>
 
     <h2>Option B — from the admin UI</h2>
     <p>The <strong>Imports</strong> panel does the same thing with a form, and
@@ -123,8 +133,10 @@ localmail import /home/you/mail-archives/old-maildir \
     </figure>
 
     <p>Click a job to watch it run. The detail page updates as messages are
-    processed and offers a <strong>Cancel</strong> button; cancellation is
-    cooperative and takes effect at the next checkpoint.</p>
+    processed (at least every couple of seconds) and offers a
+    <strong>Cancel</strong> button; cancellation is cooperative and takes
+    effect at the next checkpoint. A job that hasn't reported progress for
+    <code>[imports] stale_seconds</code> (default 60) is shown in red.</p>
     <figure class="shot">
       <img src="../assets/admin/admin-import-detail.png" alt="Import job detail showing completed status with processed, inserted, skipped, and failed counts">
       <figcaption>A finished import. <strong>Inserted</strong> is new messages,

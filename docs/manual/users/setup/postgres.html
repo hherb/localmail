@@ -50,9 +50,10 @@
     <h2>What you need</h2>
     <ul>
       <li><strong>PostgreSQL 14 or newer.</strong> 16 is recommended.</li>
-      <li>The <code>pgvector</code> extension. localmail uses it for the
-        vector search index. Postgres 14+ supports it via the standard
-        extension mechanism.</li>
+      <li>The <code>pgvector</code> extension, <strong>version 0.7 or
+        newer</strong> (localmail stores embeddings as <code>halfvec</code>,
+        which arrived in 0.7). localmail uses it for the vector search index.
+        Postgres 14+ supports it via the standard extension mechanism.</li>
       <li>Roughly <strong>1.5×</strong> the on-disk size of your raw mail.
         IMAP servers store RFC822 bytes; localmail keeps those plus parsed
         columns and search indexes.</li>

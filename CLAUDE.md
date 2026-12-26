@@ -893,6 +893,8 @@ src/localmail/
                     #   record_failed_message, retry_failed_messages, folders_to_sync
   worker.py         # WorkerContext shared by daemon threads
   idle.py           # run_inbox_idle_loop, _one_inbox_session, _idle_step
+  idle_wait.py      # wait_for_idle — an IDLE wait that hears a stop and
+                    #   reports a check that ended early (e.g. a closed connection)
   poller.py         # run_poll_loop, _one_poll_pass
   daemon.py         # Daemon class: signal handling, per-account thread spawn,
                     #   reconcile loop (hot reload) + daemon_commands drain
@@ -902,6 +904,7 @@ src/localmail/
   heartbeat.py      # daemon_heartbeats writes + clears (2B.2, Plane A)
   shutdown_budget.py # remaining_seconds/supervisor_kill_after (pure) +
                     #   wind_down_threads — the one shutdown budget (#221 A)
+                    #   + unfinished_names, for its warning
   importer/         # archive imports (2A.5): sources.py (mbox/maildir readers),
                     #   paths.py ([imports].roots allowlist), job_state.py and
                     #   ownership.py (pure), runner.py (run_import)
@@ -1335,6 +1338,49 @@ flag-based denial — it survives provider locales (`[Gmail]/Bin` vs `Trash`).
   - Keepalive is set in `imap_client.open_connection`, so the poll plane,
     long FETCHes and the admin probe get it too. A test fake that replaces
     `IMAPClient` must now offer `socket()`.
+
+  **The IDLE wait is `idle_wait.wait_for_idle`, never a bare `idle_check`.**
+  imapclient's `idle_check(timeout)` had two effects on the loop, both
+  reproduced over real sockets and pinned by `tests/test_idle_connection.py`:
+  - **It is deaf to the stop event.** `_idle_step` waited 30 s at a time, so
+    every daemon stop and every account respawn took 30 s minus the time
+    already waited (27.4 s for a stop 3 s in; 0.4 s now), against a default
+    `shutdown_grace_seconds` of the same 30. The wait is cut into
+    `STOP_POLL_SECONDS` (1 s) checks.
+  - **It swallows EOF and returns `[]` at once.** A server that closed the
+    connection without a BYE made the loop spin without a pause, writing a
+    heartbeat each round (~200,000 rounds a second with that write stubbed
+    out; the real rate was not measured), until the next renewal (up to
+    10 min): nothing logged, no new INBOX mail noticed. An empty answer more than
+    `EARLY_RETURN_SLACK_SECONDS` early is `ended_early`, and `_idle_step`
+    answers it by **renewing**: `idle_done()` raises on a dead connection (the
+    caller reconnects) and costs one INBOX sync on a live one. It is not
+    treated as proof of a dead connection, because a TLS record with no
+    application data wakes the socket too.
+  - **Every re-issue of IDLE syncs INBOX first, announced mail or not.** The
+    loop used to sync only on a notification from `idle_check`, which lost two
+    kinds: mail announced with the reply to `DONE`, and mail announced in the
+    reply to a command of the previous sync (imapclient discards that EXISTS).
+    The poll thread skips INBOX, so such mail waited for the next
+    notification. A renewal (10 min) now bounds it, at one SELECT + SEARCH.
+  - **The reconnect backoff starts over after a session that held for more
+    than `MAX_BACKOFF_SECONDS` (60).** The old reset ran only when a session
+    *returned*, i.e. on a stop, so from the seventh drop of a daemon's life on
+    every reconnect waited 60 s. A session that drops at once still backs off.
+  - **On a stop the closing DONE and LOGOUT get `STOP_REPLY_SECONDS` (5) each,
+    not `imap_timeout_s`** (60, twice the shutdown grace), and a missing reply
+    is one WARNING. A server or path that went silent held the stop that long.
+  - `FakeIMAPClient.idle_check` waits out its timeout like the real one; a test
+    keeps it short by patching `idle.HEARTBEAT_SECONDS`.
+  - **The shutdown warning names the threads still running**
+    (`shutdown_budget.unfinished_names`) and is silent when all finished.
+    `_teardown_account` uses it too (it logged "stopped workers" whatever
+    happened) and keeps the stuck threads in `_overrun_threads`, so the
+    shutdown warning can name them later.
+  - **Two DGX stops on 2026-12-26 overran 30 s, and why is not known.** The
+    old line named no thread. Candidates: an unanswered `DONE` (bounded now)
+    and `sync_mailbox`, which never reads the stop event (#479). The next such
+    line names the thread.
 
   **The pool's connections carry the fresh-connect bounds too (#414).**
   `Daemon._connect` applied `connect_timeout`, `tcp_user_timeout` and
@@ -6813,8 +6859,21 @@ for the full design.
     round's chain; the spec has both tables). A word in most documents
     (`the`) costs 174 ms on the date page and 441 ms in arm 1, and fifty
     such words in one query 1 s and 3.6 s.
-    **Not measured:** the Mac (about three times the archive), and a whole
-    ranked search (the copy held no message chunks).
+    **A whole ranked search on the live DGX archive** (query embedding
+    included, no reranker; medians of 7): 268–370 ms for `invoice`, `invoice
+    total`, `the invoice` and `qantas`; the date page 47–113 ms.
+    **Not measured:** the Mac (about three times the archive).
+  - **Checked on the live DGX archive:** ten codes that occur in one
+    attachment and in no message were all found; the date page returned exactly
+    the carrying messages, the ranked page had one at 1 (six times), 2 (three
+    times) and 5 (once). What ranked above it was not looked at.
+  - **A code joined to other text by `/`, `.`, `:` or `@` is not found.**
+    `simple` reads `invoices/AB1234`, `AB1234.5` or `AB1234@…` as one path,
+    host or number token, so 71 of 849 sampled code occurrences (8%) do not match their own
+    chunk. `attachment_names` indexes file names twice for this reason (as
+    written, and split on punctuation); attachment text and message bodies
+    (`fts_v2`) do not. Doing it here means another generated column and
+    another table rewrite.
   - **The eval gained Gate C** (`run_attachment_eval.py`): a code that
     occurs only inside one attachment ranks its message first and is the
     only hit under `sort=date`. The corpus's scanned fixture is drawn at

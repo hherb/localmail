@@ -5,11 +5,11 @@
 
 One connection per account is kept open and in IDLE state. New-mail
 notifications from the server cause an immediate incremental sync; otherwise
-IDLE is re-issued every `idle_renew_seconds`.
+INBOX is synced and IDLE re-issued every `idle_renew_seconds`.
 
 RFC 2177 lets a server end an IDLE after 29 minutes (`RFC2177_IDLE_LIMIT_S`),
-so renew well inside it rather than at it; a renewal is one DONE/IDLE round
-trip on the same connection. The network path drops a silent TCP flow much
+so renew well inside it rather than at it; a renewal is DONE, a sync and IDLE
+on the same connection. The network path drops a silent TCP flow much
 sooner than that (#416); TCP keepalive in `imap_client` is what keeps
 the connection itself alive between renewals.
 """
@@ -21,6 +21,7 @@ import time
 from typing import Any
 
 from .heartbeat import safe_heartbeat
+from .idle_wait import wait_for_idle
 from .imap_client import open_connection
 from .sync import sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
@@ -30,6 +31,10 @@ log = logging.getLogger(__name__)
 INBOX = "INBOX"
 HEARTBEAT_SECONDS = 30
 RENEW_GUARD_SECONDS = 5
+MAX_BACKOFF_SECONDS = 60.0
+# On a stop, how long to wait for each reply to the closing DONE and LOGOUT.
+# `imap_timeout_s` (60 s) would outlast the daemon's 30 s shutdown grace.
+STOP_REPLY_SECONDS = 5.0
 RFC2177_IDLE_LIMIT_S = 29 * 60  # RFC 2177: a server may end an IDLE after this
 
 
@@ -37,17 +42,21 @@ def run_inbox_idle_loop(ctx: WorkerContext) -> None:
     """Long-running loop: open IMAP, run an IDLE session, reconnect on failure."""
     backoff = 1.0
     while not ctx.stop.is_set():
+        started = time.monotonic()
         try:
             _one_inbox_session(ctx)
-            backoff = 1.0
         except Exception as exc:
+            # A session returns only on a stop, so a healthy one is known by how
+            # long it held. One that drops at once must keep backing off.
+            if time.monotonic() - started > MAX_BACKOFF_SECONDS:
+                backoff = 1.0
             log.exception("inbox-idle session crashed for %s", ctx.account.name)
             safe_heartbeat(ctx.pool, worker_kind="idle",
                            account_id=ctx.account_id, state="reconnecting",
                            last_error_msg=str(exc))
             if ctx.stop.wait(backoff):
                 break
-            backoff = min(backoff * 2, 60.0)
+            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 def _one_inbox_session(ctx: WorkerContext) -> None:
@@ -75,40 +84,53 @@ def _one_inbox_session(ctx: WorkerContext) -> None:
             while not ctx.stop.is_set():
                 renew_at = _idle_step(ctx, imap, account_id, renew_at)
         finally:
-            try:
-                imap.idle_done()
-            except Exception:
-                pass
+            _end_idle(ctx, imap)
+
+
+def _end_idle(ctx: WorkerContext, imap: Any) -> None:
+    """Best-effort DONE before the connection closes. On a stop it also shortens
+    the socket timeout, for this reply and for the LOGOUT that follows."""
+    stopping = ctx.stop.is_set()
+    try:
+        if stopping:
+            imap.socket().settimeout(STOP_REPLY_SECONDS)
+        imap.idle_done()
+    except Exception as exc:
+        # Otherwise the caller is already reporting why the session ended.
+        if stopping:
+            log.warning("%s: closing INBOX without the server's reply to DONE: %s",
+                        ctx.account.name, exc)
 
 
 def _idle_step(ctx: WorkerContext, imap: Any, account_id: int, renew_at: float) -> float:
-    """Wait briefly for IDLE notifications. If any, sync and re-issue IDLE.
-    If the renewal deadline is reached, force-cycle IDLE. Return the next
-    renewal deadline (monotonic timestamp)."""
+    """Wait briefly for IDLE notifications. If any came, if the renewal deadline
+    is reached, or if the wait ended early, sync INBOX and re-issue IDLE (a
+    connection the server closed raises here and is reopened by the caller).
+    Return the next renewal deadline (monotonic timestamp)."""
     safe_heartbeat(ctx.pool, worker_kind="idle",
                    account_id=ctx.account_id, state="idle")
     budget = max(1.0, renew_at - time.monotonic())
-    timeout = float(min(HEARTBEAT_SECONDS, budget))
-    responses = imap.idle_check(timeout=timeout) or []
+    wait = wait_for_idle(
+        imap, ctx.stop, timeout=float(min(HEARTBEAT_SECONDS, budget))
+    )
 
     if ctx.stop.is_set():
         return renew_at
 
-    if responses:
-        imap.idle_done()
-        safe_heartbeat(ctx.pool, worker_kind="idle",
-                       account_id=ctx.account_id, state="syncing",
-                       current_folder=INBOX)
-        _sync_inbox(ctx, imap, account_id)
-        imap.idle()
-        return time.monotonic() + ctx.idle_renew_seconds
+    renewal_due = time.monotonic() >= renew_at - RENEW_GUARD_SECONDS
+    if not (wait.responses or wait.ended_early or renewal_due):
+        return renew_at
 
-    if time.monotonic() >= renew_at - RENEW_GUARD_SECONDS:
-        imap.idle_done()
-        imap.idle()
-        return time.monotonic() + ctx.idle_renew_seconds
-
-    return renew_at
+    imap.idle_done()
+    # Sync even when nothing was announced: imapclient discards an EXISTS that
+    # comes in the reply to a sync command, and the poll thread skips INBOX. A
+    # renewal is then the only thing that finds that mail.
+    safe_heartbeat(ctx.pool, worker_kind="idle",
+                   account_id=ctx.account_id, state="syncing",
+                   current_folder=INBOX)
+    _sync_inbox(ctx, imap, account_id)
+    imap.idle()
+    return time.monotonic() + ctx.idle_renew_seconds
 
 
 def _ensure_inbox_row(ctx: WorkerContext):

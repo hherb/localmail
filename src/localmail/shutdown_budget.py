@@ -11,11 +11,12 @@ daemon's teardown joined each thread with its own timeout — `2 × grace` per
 account, non-overlapping — so with two or more accounts a perfectly healthy
 child was SIGKILLed on every stop and restart.
 
-The fix has two halves and both live here so they cannot drift apart:
+The fix's parts live here so they cannot drift apart:
 
 * `wind_down_threads` (with `remaining_seconds`) lets the daemon spend the
   budget as **one wall-clock deadline** across every join instead of a
   per-thread timeout, making `shutdown_grace_seconds` mean what its name says.
+* `unfinished_names` says which workers outlived that deadline.
 * `supervisor_kill_after` derives the supervisor's kill deadline from that
   budget, adding the margin the child needs *after* its last join (closing the
   pool, final log line, interpreter teardown).
@@ -33,6 +34,7 @@ Top-level rather than under `serve/` because both a serve-side module
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Callable, Protocol, Sequence
 
@@ -82,13 +84,22 @@ class Joinable(Protocol):
     def join(self, timeout: float | None = None) -> None: ...
 
 
+def unfinished_names(threads: Sequence[threading.Thread]) -> list[str]:
+    """Names of the threads still running, for the caller's warning.
+
+    Asked after the joins, rather than inferred from an empty budget: a thread
+    can finish on the last join.
+    """
+    return [t.name for t in threads if t.is_alive()]
+
+
 def wind_down_threads(
     *,
     stop_events: Sequence[Stoppable],
     threads: Sequence[Joinable],
     grace_seconds: float,
     clock: Callable[[], float] = time.monotonic,
-) -> float:
+) -> None:
     """Signal every worker, then join them all against ONE deadline (#221 A).
 
     Setting every stop event *before* the first join is the load-bearing part.
@@ -102,7 +113,7 @@ def wind_down_threads(
 
     Signalled up-front the workers wind down concurrently, so the budget bounds
     the *slowest* one instead of their sum and `shutdown_grace_seconds` means
-    what its name says. Returns the unspent remainder for the caller to log.
+    what its name says.
 
     `clock` is injected so the budget arithmetic is unit-testable without
     sleeping.
@@ -112,4 +123,3 @@ def wind_down_threads(
     deadline = clock() + grace_seconds
     for thread in threads:
         thread.join(timeout=remaining_seconds(deadline=deadline, now=clock()))
-    return remaining_seconds(deadline=deadline, now=clock())

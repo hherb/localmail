@@ -213,7 +213,9 @@ localmail search "that invoice grandma sent last spring" --smart</code></pre>
     finds a message carrying <code>2312 Herb Fee Proposal 230712.pdf</code>.
     Text extracted from inside attachments is searched too, by keyword as
     well as by meaning: a booking code or an invoice number that appears
-    only inside a PDF finds its message. The words you require must all be
+    only inside a PDF finds its message, unless a <code>/</code>,
+    <code>.</code>, <code>:</code> or <code>@</code> joins it to other text there
+    (<code>invoices/AB1234</code> counts as one word). The words you require must all be
     in the message, or all in one attachment.</p>
 
     <h3>Search operators</h3>

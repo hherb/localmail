@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import imaplib
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 
 
 @dataclass
@@ -32,6 +34,7 @@ class FakeIMAPClient:
         self._selected: FakeFolder | None = None
         self._idle_active: bool = False
         self._idle_pending: list = []
+        self._socket = SimpleNamespace(settimeout=lambda seconds: None)
         # Test counters so assertions can verify protocol transitions.
         self.idle_call_count = 0
         self.idle_done_call_count = 0
@@ -144,6 +147,10 @@ class FakeIMAPClient:
             return [u for u in sorted(swept) if lo <= u <= hi]
         raise NotImplementedError(f"unsupported search criteria: {criteria!r}")
 
+    def socket(self) -> SimpleNamespace:
+        """The session only sets a timeout on it."""
+        return self._socket
+
     # IDLE protocol surface (test-only, deterministic).
 
     def idle(self) -> None:
@@ -156,7 +163,14 @@ class FakeIMAPClient:
         return ((), ())
 
     def idle_check(self, timeout: float = 0.0) -> list:
-        # Don't actually sleep — tests need to run instantly.
+        """Pending responses at once, else [] after `timeout`, like the real one.
+
+        An empty answer before the timeout makes the caller renew the IDLE
+        (`localmail.idle_wait`), so this must wait; a test keeps it short by
+        patching `idle.HEARTBEAT_SECONDS`.
+        """
+        if not self._idle_pending:
+            time.sleep(timeout)
         responses = list(self._idle_pending)
         self._idle_pending.clear()
         return responses

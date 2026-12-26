@@ -16,8 +16,14 @@ arithmetic* deterministically — no sleeping, no real threads, no flakiness.
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
+from datetime import datetime, timezone
 
-from localmail.shutdown_budget import wind_down_threads
+import pytest
+
+from localmail.config import Config
+from localmail.daemon import AccountThreads, Daemon
+from localmail.shutdown_budget import unfinished_names, wind_down_threads
 
 
 class _FakeClock:
@@ -122,22 +128,6 @@ def test_threads_after_the_budget_is_spent_are_joined_with_zero_not_negative() -
     assert all(to >= 0.0 for t in threads for to in t.timeouts)
 
 
-def test_returns_the_unspent_remainder() -> None:
-    """Quick threads leave budget on the table; the caller logs the remainder
-    so an operator can see whether `shutdown_grace_seconds` is tight."""
-    clock = _FakeClock()
-
-    class _Instant:
-        def join(self, timeout: float | None = None) -> None:
-            pass
-
-    left = wind_down_threads(
-        stop_events=[], threads=[_Instant(), _Instant()],
-        grace_seconds=30.0, clock=clock,
-    )
-    assert left == 30.0
-
-
 def test_works_with_real_events_and_threads() -> None:
     """Integration sanity: the real `threading` types satisfy the same shape."""
     stop = threading.Event()
@@ -150,8 +140,127 @@ def test_works_with_real_events_and_threads() -> None:
     t = threading.Thread(target=_body, daemon=True)
     t.start()
 
-    left = wind_down_threads(stop_events=[stop], threads=[t], grace_seconds=5.0)
+    wind_down_threads(stop_events=[stop], threads=[t], grace_seconds=5.0)
 
     assert ran.is_set()
     assert not t.is_alive()
-    assert 0.0 <= left <= 5.0
+
+
+def test_unfinished_names_lists_only_the_threads_still_running() -> None:
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, name="idle-stuck", daemon=True)
+    done = threading.Thread(target=lambda: None, name="poll-done", daemon=True)
+    stuck.start()
+    done.start()
+    done.join()
+    try:
+        assert unfinished_names([stuck, done]) == ["idle-stuck"]
+    finally:
+        release.set()
+        stuck.join()
+
+
+DAEMON_LOGGER = "localmail.daemon"
+SHORT_GRACE_S = 0.05
+AMPLE_GRACE_S = 10.0
+
+
+def _daemon(db_dsn, *, grace_s: float) -> Daemon:
+    return Daemon(Config.model_validate({
+        "database": {"dsn": db_dsn}, "daemon": {"shutdown_grace_seconds": grace_s},
+    }))
+
+
+def _warnings(caplog) -> list[str]:
+    return [
+        r.getMessage() for r in caplog.records
+        if r.name == DAEMON_LOGGER and r.levelname == "WARNING"
+    ]
+
+
+@pytest.fixture
+def stuck() -> Iterator[threading.Thread]:
+    """A running thread that ignores every stop event."""
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, name="idle-stuck", daemon=True)
+    thread.start()
+    yield thread
+    release.set()
+    thread.join()
+
+
+def _worker(stop: threading.Event, name: str) -> threading.Thread:
+    thread = threading.Thread(target=stop.wait, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
+def _add_account(daemon: Daemon, idle_thread: threading.Thread | None = None) -> None:
+    stop = threading.Event()
+    idle_thread = idle_thread or _worker(stop, "idle-ok")
+    daemon._account_threads[1] = AccountThreads(
+        account_id=1, updated_at=datetime.now(timezone.utc), stop_event=stop,
+        idle_thread=idle_thread, poll_thread=_worker(stop, "poll-ok"),
+    )
+
+
+def test_the_shutdown_warning_names_only_the_thread_that_overran(
+    db_dsn, db_conn, caplog, stuck,
+) -> None:
+    """"Some worker threads" left two overruns on the DGX unexplained."""
+    daemon = _daemon(db_dsn, grace_s=SHORT_GRACE_S)
+    daemon._worker_threads.append(stuck)
+    daemon._shutdown_all_threads(None)
+    [warning] = _warnings(caplog)
+    assert warning.endswith("still running: idle-stuck")
+
+
+def test_threads_that_finish_when_told_to_stop_are_not_reported(
+    db_dsn, db_conn, caplog,
+) -> None:
+    """They are all running when the shutdown begins; it asks after the joins."""
+    daemon = _daemon(db_dsn, grace_s=AMPLE_GRACE_S)
+    _add_account(daemon)
+    daemon._shutdown_all_threads(None)
+    assert _warnings(caplog) == []
+
+
+def test_a_shutdown_with_no_budget_left_and_nothing_running_does_not_warn(
+    db_dsn, db_conn, caplog,
+) -> None:
+    daemon = _daemon(db_dsn, grace_s=0.0)
+    daemon._shutdown_all_threads(None)
+    assert _warnings(caplog) == []
+
+
+def test_a_torn_down_account_whose_thread_is_stuck_is_reported(
+    db_dsn, db_conn, caplog, stuck,
+) -> None:
+    """It logged "stopped workers", and a later shutdown knew nothing of it."""
+    caplog.set_level("INFO", logger=DAEMON_LOGGER)
+    daemon = _daemon(db_dsn, grace_s=SHORT_GRACE_S)
+    _add_account(daemon, stuck)
+
+    daemon._teardown_account(1)
+
+    [warning] = _warnings(caplog)
+    assert "idle-stuck" in warning and "poll-ok" not in warning
+    assert not any("stopped workers" in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    daemon._shutdown_all_threads(None)
+    [warning] = _warnings(caplog)
+    assert warning.endswith("still running: idle-stuck")
+
+
+def test_a_clean_teardown_says_stopped_and_does_not_warn(
+    db_dsn, db_conn, caplog,
+) -> None:
+    caplog.set_level("INFO", logger=DAEMON_LOGGER)
+    daemon = _daemon(db_dsn, grace_s=AMPLE_GRACE_S)
+    _add_account(daemon)
+
+    daemon._teardown_account(1)
+
+    assert _warnings(caplog) == []
+    assert any("stopped workers" in r.getMessage() for r in caplog.records)

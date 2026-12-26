@@ -805,10 +805,20 @@ class Searcher:
         page_size: int,
         keyset: KeysetCursor | None,
         order: SortOrder,
+        *,
+        snippet_width: int,
     ) -> tuple[list[SearchResult], KeysetCursor | None]:
         """Date-ordered keyset walk, ORDER BY COALESCE(internal_date,
         date_sent) per ``order`` (see ``date_keyset.DATE_ORDER_BY_SQL``).
         Returns (results, next_keyset_or_None).
+
+        **A hit carries a snippet only when an attachment alone matched**
+        (#475). This walk shows no snippet, but a message found by a word
+        in its PDF would then give no hint why it is on the page; such a
+        hit gets its matching chunk (``attachment_hits``), sized by
+        ``snippet_width``, with ``snippet_source="attachment"``, the file's
+        name and the chunk id. ``snippet_width`` is keyword-only with no
+        default for the reason ``_build_results``' is.
 
         **Two queries, not one, on a descending continuation** (#323).
         The dated predicate is a row comparison so Postgres composes it
@@ -849,6 +859,8 @@ class Searcher:
         flow through ``_message_where`` either way — the exclusions again
         here so an OR-ed expansion term cannot bring an excluded word back.
         """
+        # Lazy, like the arms: both modules import this one.
+        from localmail.search import attachment_hits
         from localmail.search.arms import _message_where, message_text_match_sql
 
         where_extra, where_params = _message_where(parsed)
@@ -897,19 +909,31 @@ class Searcher:
 
         has_more = len(rows) > page_size
         page_rows = rows[:page_size]
+        # Only a text walk has a match to explain, and only a page with
+        # hits has anyone to explain it to (#475).
+        attachment_only: dict[int, attachment_hits.AttachmentMatch] = {}
+        if walk == "text" and page_rows:
+            attachment_only = attachment_hits.fetch_attachment_only_matches(
+                conn, parsed, [int(row[0]) for row in page_rows])
+        terms = parsed.semantic_text.split()
         results: list[SearchResult] = []
         for rank, (mid, account_id, subject, from_addr, from_name,
                    date_sent, internal_date, has_attachments) in enumerate(
                        page_rows, start=1):
+            match = attachment_only.get(int(mid))
             results.append(SearchResult(
                 message_id=mid, account_id=account_id,
                 rank=rank, score=1.0 / rank, rrf_score=0.0,
                 subject=subject, from_addr=from_addr, from_name=from_name,
                 date_sent=date_sent, internal_date=internal_date,
-                snippet="", snippet_source="header",
-                attachment_filename=None, has_attachments=has_attachments,
-                matched_chunk_id=None,
-                matched_chunk_table="message",
+                snippet=("" if match is None else
+                         make_snippet(match.text, terms, snippet_width)),
+                snippet_source="header" if match is None else "attachment",
+                attachment_filename=None if match is None else match.filename,
+                has_attachments=has_attachments,
+                matched_chunk_id=None if match is None else match.chunk_id,
+                matched_chunk_table=("message" if match is None
+                                     else "attachment_chunks"),
             ))
         next_keyset: KeysetCursor | None = None
         if has_more and page_rows:
@@ -1458,8 +1482,8 @@ class Searcher:
         now needs.
 
         `snippet_chars` sizes the snippet window for this page (``None`` =
-        `snippet_width_chars`); the date walk emits no snippet, so it has no
-        effect there.
+        `snippet_width_chars`). On the date walk only a hit that matched
+        through an attachment alone has a snippet to size (#475).
         """
         t0 = time.monotonic()
         # `sort` is *not* resolved here. Its resolution reads the query
@@ -1772,7 +1796,7 @@ class Searcher:
                 self._maybe_warn_unpopulated_body_lang(conn, parsed)
                 results, next_keyset = self._date_keyset_search(
                     conn, parsed, effective_page_size, keyset_cursor,
-                    effective_order,
+                    effective_order, snippet_width=snippet_width,
                 )
             timing["retrieve"] = (time.monotonic() - t) * 1000
             timing["rerank"] = 0.0

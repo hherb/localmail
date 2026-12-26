@@ -30,8 +30,11 @@ dependencies = [
     # Transitive via huggingface-hub and torch, declared for the `transformers`
     # reason: Dependabot #182 (HIGH) and #183/#184 (LOW), < 4.2.1. All three
     # are in `ReadWriteLock`/`SoftFileLock` or Windows-only, and only the model
-    # cache takes a lock here, so hygiene.
-    "filelock>=4.2.1",
+    # cache takes a lock here, so hygiene. Raised to 4.3.0 for Dependabot
+    # #211–#240 (30 alerts, five MEDIUM, the rest LOW): the same lock classes
+    # again (`ReadWriteLock`, `SoftFileLock`, the strict and async variants)
+    # and Windows oplocks. Still hygiene, for the same reason.
+    "filelock>=4.3.0",
     "google-auth>=2.30",
     "google-auth-oauthlib>=1.2",
     # Transitive via google-auth-oauthlib → requests-oauthlib, and declared
@@ -83,7 +86,15 @@ dependencies = [
     # dictionary cloning, page labels, strict-mode exceptions, encrypted
     # files, cross-reference streams, xref trailer search). Reachable the
     # same way, by an emailed PDF; verified byte-identical the same way.
-    "pypdf>=6.21.4",
+    # Raised to 7.2.0 for Dependabot #246 (HIGH, memory exhaustion through
+    # crafted CMap entries): text extraction loads a font's CMap, so an
+    # emailed PDF reaches it. 7.x is a major; the only API used here is
+    # `PdfReader`, `is_encrypted`, `pages` and `extract_text()`. Not
+    # byte-identical this time: over every PDF in the DGX archive the
+    # characters are unchanged (one PDF aside) but spaces move in 44% (repairs such as
+    # `non -refundable` -> `non-refundable`), and 6 of ~3,900 now raise on an
+    # abbreviated filter name and go to the docling fallback. See CLAUDE.md.
+    "pypdf>=7.2.0",
     "python-docx>=1.1",
     "python-pptx>=1.0",
     "striprtf>=0.0.26",
@@ -136,8 +147,11 @@ dependencies = [
     # 0.6.0. Only consumer is db._split_statements over our own migration
     # files, so nothing attacker-controlled reaches it — the floor is
     # hygiene, not an incident. Verified splits byte-identically across
-    # every migration on disk before bumping.
-    "sqlparse>=0.6",
+    # every migration on disk before bumping. Raised to 0.6.1 for Dependabot
+    # #247 (MEDIUM): code injection through `OutputPHPFilter`, which turns SQL
+    # into a PHP snippet. Nothing here formats SQL as PHP, so hygiene again;
+    # the split is byte-identical across all 37 migrations under 0.6.1 too.
+    "sqlparse>=0.6.1",
     "jinja2>=3.1",
     "python-multipart>=0.0.30",
 ]

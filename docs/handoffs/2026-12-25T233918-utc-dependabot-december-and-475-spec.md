@@ -221,7 +221,7 @@ three rulings are recorded in it:
    re-parse `raw_bytes`. Read-only count:
    `select count(*) from messages where exists (select 1 from jsonb_array_elements_text(case when jsonb_typeof(headers->'Date')='array' then headers->'Date' else '[]' end) d where d ~ '-0000\s*(\(.*\))?\s*$')`
 2. **`attachment_name` is unindexed** (~0.2 s warm at 132k). A trigram index
-   would be `0040`.
+   would take the next free migration slot after #475's `0040`.
 3. **Should a wire widening bump `api_minor`?** Still open.
 4. **3,194 rows keep a skewed `internal_date`** (Mac 2,720, DGX 474). Not
    decided.

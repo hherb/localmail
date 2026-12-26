@@ -146,7 +146,8 @@ A new pure module (no IO), in the shape of `attachment_names.py`. It owns:
   there returns the groups: each group a list of required terms and a list
   of excluded terms, each term the token as typed (a word, a `"phrase"`).
   A term with no letter or digit is dropped, as `excluded_text` does. Each
-  `--smart` expansion term is one more single-term group.
+  `--smart` expansion term is one more single-term group, and stays plain
+  words: it carries no syntax, as in `arms.build_lexical_tsquery` today.
 - **The per-document match**, as SQL over those groups. For one group with
   required terms `t1 … tn` and excluded terms `x1 … xk`:
 
@@ -161,7 +162,10 @@ A new pure module (no IO), in the shape of `attachment_names.py`. It owns:
 
   where `q(t)` is `websearch_to_tsquery('simple', %s)` for that one term, so
   Postgres still parses every term (a hyphenated code such as `QX7-KLM`
-  stays the compound it is today). Several groups are OR-ed in the `HAVING`.
+  stays the compound it is today). An expansion term's `q(t)` is
+  `plainto_tsquery('simple', %s)`, so a synonym holding `-`, `or` or a
+  quote means the same here as in arms 1 and 2. Several groups are OR-ed
+  in the `HAVING`.
   A group with no required term is skipped: it would match every document
   that lacks a word, which is the case `names_match_sql` also turns off.
 - **The messages carrying those documents**, in the measured form:

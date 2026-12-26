@@ -1,27 +1,20 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-26 (session 105).** `main` is **`7318807`** (#476
-> merged: December Dependabot round and the #475 spec; #474 merged before it).
+> **Status as of 2026-12-26 (session 106).** `main` is **`767496f`** (#477
+> merged: keyword search over attachment text, migration `0040`).
 >
-> **One open PR: #477** on `feat/475-attachment-keyword-search`, based on
-> `main` at `7318807`: keyword search over attachment text (#475), **and this
-> handoff**. It takes migration `0040` and moves `api_minor` to 7.
+> **One open PR: #478** on `fix/daemon-stop-latency`, based on `main` at
+> `767496f`: the IDLE wait hears a stop and no longer spins on a dropped
+> connection, **and this handoff**. No migration, no config change.
 >
-> **Session 105 ran on the DGX.** Work was done in a worktree with its own
-> venv (`~/src/localmail-wt/attachment-fts`).
+> **The DGX runs `767496f`** with `0040` applied (deployed before this session
+> started; checked here). **The Mac does not**: it still needs #476 and #477
+> together, and it is not reachable from the DGX.
 >
-> **The DGX is deployed at `7318807`** (this session: `uv sync`, `init-db`
-> "already up to date", both services restarted; `/v1/version` reports
-> `build_hash 7318807`, pypdf 7.4.2). **The Mac is not**: it still needs the
-> #476 deploy and the OCR probe (the Mac is not reachable from the DGX).
+> **Session 106 ran on the DGX**, in a worktree with its own venv.
 >
-> **#477 needs the daemon stopped before `init-db`** on each host
-> (migration `0040` rewrites `attachment_chunks` and rebuilds its vector
-> index under an exclusive lock). See "What's next" 1.
->
-> **Open issues: 21.** **Open Dependabot alerts: 4** (#71, #242, #243,
+> **Open issues: 20.** **Open Dependabot alerts: 4** (#71, #242, #243,
 > #245), each left open for a reason recorded in CLAUDE.md's December round.
-> The stale rustls four are gone.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
@@ -29,13 +22,8 @@
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing), and
-> `~/src/localmail-wt/attachment-fts` on the DGX (this session's; remove it
-> once #477 is merged: `git worktree remove ~/src/localmail-wt/attachment-fts`).
-> Session 104's `dependabot-dec` worktree and branch were removed.
->
-> **The shared test database `localmail_test` has migration `0040`
-> applied** (this branch's tests ran against it). Harmless for `main`'s
-> suite: the column is generated and nothing on `main` names it.
+> `~/src/localmail-wt/daemon-stop` on the DGX (this session's; remove it once
+> #478 is merged: `git worktree remove ~/src/localmail-wt/daemon-stop`).
 
 ## Project context (1-minute version)
 
@@ -50,152 +38,104 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### DGX deploy of `7318807` (#476)
+### #477's deploy on the DGX, checked
 
-`uv sync --frozen --extra mcp --extra extraction` (pypdf 6.21.4 → 7.4.2,
-filelock → 4.7.0, sqlparse → 0.6.1), `init-db` (no migration), both
-services restarted and active. One WARNING at the old daemon's stop:
-`shutdown grace of 30.0s was exhausted; some worker threads may not have
-finished`. The new process started cleanly. Not investigated.
+- `0040` applied, both services on `767496f`, `api_minor` 7,
+  `attachment_texts_unchunked` 0, no pending chunks.
+- **Exact codes:** ten codes that occur in one attachment and in no message
+  were all found. The date page returned exactly the carrying messages. On the
+  ranked page a carrier was at place 1 (six times), 2 (three times) and 5
+  (once), so "its message comes first" does not always hold.
+- **A whole ranked search on the live archive** (not measured before): 268 to
+  370 ms; the date page 47 to 113 ms.
+- **New limit found:** a code joined to other text by `/`, `.`, `:` or `@` is
+  not found by keyword (71 of 849 sampled occurrences, 8%). See "What's next" 3.
 
-### PR #477 on `feat/475-attachment-keyword-search` (#475)
+### PR #478 on `fix/daemon-stop-latency`
 
 | SHA | What |
 |---|---|
-| `533986b` | The implementation plan; the spec approved with rulings 4 and 5 |
-| `21077ab` | `query.term_groups`: the free text's AND / OR / NOT as Postgres reads it |
-| `b2f3567` | Migration `0040` (`attachment_chunks.fts` + GIN; re-chunk cut documents); no chunking limit by default; `search-status: attachment_texts_unchunked`; `estimate-upgrade` and the runbook |
-| `4f2e582` | `search/attachment_text_match.py`: which documents a query matches |
-| `118ba02` | The date walk and `-word` read attachment text |
-| `ec04480` | Arm 1's attachment half and the new arm 5 |
-| `a40309f` | A date-sorted attachment-only hit carries a snippet; `api_minor` 7 |
-| `6c6794d` | Eval Gate C (exact codes); a scanned fixture rapidocr can read |
-| `1c16630` | Retrieval statements are never prepared |
-| `b7605e9` | Per-term index scans; documents drive the join; no JIT; positive exclusion |
-| `2c0d983` | README, CLAUDE.md, manual, MCP description; measurements in the spec |
-| `2239f44` | Review: a later word reads only the documents still matching; longest word first |
-| `57acf3e` | Review: `0040` gives the vector-index rebuild 1 GB, builds serially, locks first; doc corrections |
-| `dabb5f4` | this handoff |
-| next | Final review: a query of about 720 words or more no longer fails (see below) |
+| `88bfadc` | The IDLE wait hears a stop; a dropped connection renews instead of spinning; the shutdown warning names threads |
+| next | this handoff |
 
-- **What it does:** a word, code or number that occurs only inside an
-  attachment's text now finds its message by keyword, on `sort=date` and in
-  the ranked search (two lexical votes: arm 1 and arm 5). `-word` excludes
-  on attachment text. A date-sorted hit found only through an attachment
-  has a snippet. Documents are chunked whole.
-- **Verification (DGX):** full suite `4922 passed, 2 skipped` (4:55; 140
-  new tests; `4939` after the final review, below); mypy shows only the known `imap_client.py:40`; the attachment
-  eval exits 0 (Gate A 13/13, Gate B recall 1.000 / MRR 0.942, Gate C
-  pass). Mutation checks: 16 of 16 on the match, walk and arms (before the
-  restructure), 8 of 8 on the unprepared-statement sites.
-- **Measured on a scratch copy of the DGX archive** (dropped afterwards);
-  the tables are in the spec's "Measured as built". In short, against
-  `main`: date page 38 ms for `invoice` (11), 37–46 ms for two common words
-  (3), 53 ms for `the invoice` (12), 34 ms for a ten-word question; arm 1
-  50 ms (25), 51–65 ms (6–7), 94 ms (26); arm 5 1–24 ms; migration 7 s
-  (28 s with the table tripled).
-- **An independent review of the whole branch** found no correctness or
-  ACL defect and two things to fix, both fixed: a query's cost grew with
-  its length (411 ms for a ten-word question, 34 ms now), and `0040`
-  rebuilt the vector index at a memory setting too small for the Mac.
-- **The final review (`/finalcheck`) found one defect, fixed:** a query
-  of about 720 or more required words was an unhandled 500 on both sorts
-  (`memory exhausted`: one nested subquery per word), where `main` answers
-  it. Only the 32 longest words are now chained and the rest are tested in
-  one pass; a group's excluded words are one `NOT EXISTS` (nested, 1,500
-  of them took 15 s to plan); past 2,000 terms attachment text is not
-  searched by keyword, and an exclusion that long is still applied without
-  the index. Old against new on a scratch copy of the DGX chunks (dropped
-  afterwards): the same documents at every length, as fast or faster
-  (600 pasted words: 194 ms and 35 ms). Nine mutations each fail a test.
-  Full suite after it: `4939 passed, 2 skipped`.
-  - Its second finding was left as ruled: with no chunking limit, one
-    emailed attachment's cost is bounded only by `extractor_max_blob_bytes`
-    (50 MB). That is ruling 3; the setting is the way back.
-  - **A plan test failed on the shared test database for a reason of its
-    own:** autoanalyze visited `attachment_chunks` during the run, and
-    with statistics the planner walked `attachment_chunks_blob_idx` where
-    the test expects the GIN index. The two index-eligibility tests now
-    turn index scans off too. `tests/test_arm_attachment_text.py`'s
-    `test_arm_5_can_use_the_fts_index` has the same shape and passed in
-    both states; if it ever fails, this is why.
-- **Measuring found four defects the tests could not see**, all fixed in
-  `1c16630` and `b7605e9`: a prepared statement's generic plan (the date
-  page went from 150 ms to **7 s** at its eleventh run on a connection); a
-  one-scan aggregate that put arm 1 over its budget; a join the planner
-  could turn inside out (arm 1: **3.1 s** for `qantas`); and 158 ms of JIT
-  for a 22 ms statement.
-- **Not run:** anything on the Mac (about three times the archive); a
-  whole ranked search on real data (the scratch copy held no message
-  chunks, so arms 2–4 and the embedding were not timed together with the
-  new arms); the GUI (untouched).
+- **Stop latency:** a stop took 30 s minus the time already waited (27.4 s
+  worst seen), 0.4 s now. Every account respawn paid it too.
+- **The spin:** a server that closed the connection without a BYE made the
+  loop go round ~230,000 times a second with a heartbeat write each, until the
+  next renewal (up to 10 min), logging nothing. Not known to have happened on
+  either host; it would show as a busy CPU and no log line.
+- **Verification (DGX):** full suite `4950 passed, 2 skipped`; ten mutations
+  each fail a test; checked read-only against Gmail over TLS. mypy: only the
+  known `imap_client.py:40`. Not reviewed by a second reader. Nothing run on
+  the Mac.
+- **Not explained:** both DGX stops on 2026-12-26 went *past* 30 s. The IDLE
+  wait plus Gmail's 0.7 s logout can do that only in a narrow window. Poll
+  passes were ruled out (about 2.5 s every 5 min). The old warning named no thread.
 
 ## What's next
 
-### 1. **Review and merge #477** (yours), then deploy both hosts
-- **Acceptance:** `gh pr checks 477` pass; merged.
-- **Deploy order matters this time. Stop the daemon first**, then migrate:
-  - DGX: `systemctl --user stop localmail-daemon`, pull, `uv sync --frozen
-    --extra mcp --extra extraction`, `uv run localmail estimate-upgrade`,
-    `uv run localmail init-db` (applies `0040`; 7 s on the scratch copy),
-    then start the daemon and restart serve.
-  - Mac: `launchctl bootout` (or stop) `com.localmail.daemon` first; the
-    Mac archive is about three times the DGX's. The tripled scratch table
-    took 28 s, but its vectors were copies, so a real vector index of that
-    size will take longer. `estimate-upgrade` under-projects it.
-- **After it:** `uv run localmail search-status` shows
-  `attachment_texts_unchunked` above zero (the documents the old limit cut:
-  3 on the DGX) until the embed worker has re-chunked them; then 0.
-  `/v1/version` reports `api_minor` 7.
-- **Check on each host:** `localmail search "<a code you know is only in a
-  PDF>"` returns its message first.
-- **On the Mac, time it:** the date page and a ranked search for one common
-  word and for two (`invoice`, `invoice total`). Nothing was measured there.
+### 1. **Review and merge #478** (yours), then restart the DGX daemon
+- **Acceptance:** `gh pr checks 478` pass; merged; `/v1/version` shows the
+  merge SHA after the deploy commands below.
+- **The deploy's own stop still runs the old code**, so it can be slow and can
+  still log the old warning. The **next** stop is the test: `journalctl --user
+  -u localmail-daemon | grep -E "Stopping|Stopped|shutdown grace"` shows about
+  a second between Stopping and Stopped. If a `still running: <thread>` line
+  appears instead, that thread is the unexplained half; debug it.
 
-### 2. **Deploy #476 on the Mac and run the OCR probe there** (carried)
-- If #477 merges first, one deploy covers both.
-- `uv run --extra extraction python tests/acceptance/probe_docling_ocr.py
-  --engine auto --engine ocrmac` exits 0. Also run
-  `tests/acceptance/run_attachment_eval.py --queries
-  tests/fixtures/attachment_queries.json`: this session redrew its scanned
-  fixture at 24 px for rapidocr, and ocrmac has not read the new one.
+### 2. **Deploy the Mac** (#476, #477, and #478 once merged) (carried)
+- **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
+  its vector index under an exclusive lock. `launchctl bootout` (or stop)
+  `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
+  this one), `init-db`, start the daemon, restart serve.
+- **Acceptance:** `/v1/version` reports `api_minor` 7; `search-status` shows
+  `attachment_texts_unchunked` falling to 0.
+- **Time it:** the date page and a ranked search for `invoice` and `invoice
+  total`. Nothing was measured there.
+- **OCR probe:** `uv run --extra extraction python
+  tests/acceptance/probe_docling_ocr.py --engine auto --engine ocrmac` exits
+  0. Also run `tests/acceptance/run_attachment_eval.py --queries
+  tests/fixtures/attachment_queries.json` (ocrmac has not read its new scanned
+  fixture).
+- **`npm audit fix` in `gui/`** for #242 (vite dev server): `npm audit` clean,
+  `npm test -- --run` and `npm run check` pass, lock-only diff.
 
-### 3. **Re-authorise `hherb-dmc`** (yours, browser; carried)
+### 3. **Decide: codes next to punctuation** (yours, then a small design)
+- `simple` reads `invoices/AB1234` or `AB1234.5` as one token, so the code
+  alone does not match. File names are already indexed twice for this (as
+  written, and split on punctuation, #426); attachment text and message bodies
+  are not.
+- **The cost:** the same treatment changes `attachment_chunks.fts`, so a new
+  migration (`0041`) with the same table rewrite and daemon stop as `0040`.
+  Message bodies (`fts_v2`) would be a much larger rewrite. Not filed as an
+  issue. If it goes ahead, doing it before the Mac takes `0040` saves the Mac
+  one of the two rewrites.
+- **Acceptance if done:** a code in `x/AB1234` and `AB1234.5` is found on both
+  sorts; `-AB1234` excludes it; the DGX sample's miss rate drops from 8%.
+
+### 4. **Re-authorise `hherb-dmc`** (yours, browser; carried)
 - **Acceptance:** no new `crashed for hherb-dmc` in `daemon.err.log` after
   the kickstart; its `max(date_received)` moves past 2026-11-03.
-- Note: `horst-gmail` also logs ~30 poll crashes a day since 2026-11-22.
-  Not looked at; check the traceback before assuming it is the same cause.
+- `horst-gmail` also logs ~30 poll crashes a day there since 2026-11-22. Not
+  looked at; check the traceback before assuming it is the same cause.
 
-### 3a. **On the Mac: `npm audit fix` in `gui/`** for #242 (vite dev server)
-- **Acceptance:** `npm audit` clean, `npm test -- --run` and `npm run check`
-  pass, lock-only diff.
-
-### 3b. **Other candidates**
+### 5. **Other candidates**
 - **#285** (ruff in CI?), **#368**, **#369**, #365, #363, #459.
 - `HttpError::from_reqwest` still uses bare `is_timeout()` (carried).
-- `mypy` reports one error **on Linux only**:
-  `imap_client.py:40`, `socket.TCP_KEEPALIVE` (a macOS-only name in
-  typeshed). It runs correctly; `main` has it too. One `getattr` fixes it.
+- `mypy` reports one error **on Linux only**: `imap_client.py:40`,
+  `socket.TCP_KEEPALIVE` (a macOS-only name in typeshed). One `getattr` fixes it.
 - **Tell kastellan** (yours; carried): problem+json 400s on `/v1/search`,
-  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5, 6 and
-  **7** features (keyword hits from attachment text; a snippet on
-  date-sorted attachment-only hits), #373 (`'` is literal), #378.
-- **Follow-ups from #475** (none filed as issues yet):
-  - The `-word` exclusion's array is computed once per arm (five times in
-    a ranked search). Compute it once per search if it shows up.
-  - A word in most documents (`the`) costs 174 ms on the date page and
-    441 ms in arm 1 on the DGX.
-  - The Postgres container runs at defaults (`shared_buffers` 128 MB,
-    `work_mem` 4 MB, `random_page_cost` 4, `jit` on, 64 MB `/dev/shm`).
-    Tuning it is yours to decide; it would help every query.
-  - docling-parse 7.24.1 raises `AttributeError: take_load_error` while
-    reporting a PDF it cannot load; the stored failure message is
-    misleading. Worth reporting upstream.
-  - `tests/_attachment_corpus.py` is 511 lines (the house limit is 500).
+  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5, 6 and 7
+  features, #373 (`'` is literal), #378.
+- **From #475** (none filed): the `-word` exclusion's array is computed once
+  per arm; the Postgres container runs at defaults (`shared_buffers` 128 MB,
+  `jit` on, 64 MB `/dev/shm`), yours to decide; docling-parse 7.24.1 raises
+  `AttributeError: take_load_error` on a PDF it cannot load;
+  `tests/_attachment_corpus.py` is 511 lines.
 
-### 4. **Carried**
-- **Migrations:** `0040` is taken by #477. #318 and #320 take the next
-  free one after it.
+### 6. **Carried**
+- **Migrations:** the next free slot is `0041`. #318 and #320 take the next
+  free one.
 - **#414 watchdog:** waits for a stack dump (SIGUSR1 works on the DGX).
 - **#459:** harness-lock DSN residual (helpers, rebinding).
 - **`ApiKeyNotFound` still derives from bare `Exception`** (latent).
@@ -218,52 +158,16 @@ finished`. The new process started cleanly. Not investigated.
 
 ## Rulings made this session
 
-Yours:
-1. **#475: per document stays.** Words split between the body and an
-   attachment, or between two attachments, do not match.
-2. **#475: a date-sorted attachment-only hit gets a snippet**, in this PR.
-3. **Plan and build #475 this session**, one PR.
-4. **Deploy the DGX at `7318807` now.**
+None by you. Mine, made while building:
+1. An IDLE check that ends early **renews** the IDLE instead of being treated
+   as a dead connection. Cost: one round trip when a live connection does it.
+   None was seen in a 30 s Gmail wait.
+2. The stop check interval (1 s) is a **constant**, not a config key.
+3. `FakeIMAPClient.idle_check` now waits out its timeout, as the real one does.
+4. The code-next-to-punctuation limit is **documented, not fixed**: it needs a
+   migration and a decision.
 
-Mine, made while building (each is in the PR description with its cost):
-1. Arm 5 casts **one hit per message** (its best chunk), not one per chunk.
-   Cost: many matching chunks earn a message no extra weight.
-2. **`api_minor` is 7** (the draft spec said it would stay 6).
-3. Only an **attachment-only** hit gets the date-walk snippet; a hit whose
-   subject, body or file names also matched has none.
-4. Arm 5 reuses **`arm4_fanout_cap`** under its current name. Cost: tuning
-   arm 4's cap moves arm 5's.
-5. Arm 1 scores a message's attachment half by its **best matching
-   document**, summed with the message half, no limit on either half.
-6. The snippet lookup is **two statements**, so a malformed stored hash
-   cannot raise in SQL. Cost: one more round trip on a page with a candidate.
-7. **No retrieval statement is server-prepared**, the three older arms
-   included. Cost: each search re-plans its statements (~3 ms each).
-8. The per-document match is a **chain of index lookups, longest word
-   first** (not the spec's single scan with `GROUP BY … HAVING`). Same
-   matches. Cost: a long common word ahead of a short rare one reads the
-   common word's whole posting list.
-9. Documents are joined to their messages with **`CROSS JOIN LATERAL (…
-   OFFSET 0)`**. Cost: the planner can never pick another strategy there.
-   Arm 4's older join was left as it is.
-10. **`jit` is off inside a retrieval transaction**, the older arms
-    included. Cost: a statement JIT did speed up no longer gets it.
-11. The **`-word` exclusion is a positive tsquery**, not `!!…`.
-12. A group of several terms needs **at least one with a lexeme**; a group
-    of only lexeme-less terms (`² ½`) matches nothing.
-13. The eval's **scanned fixture is drawn at 24 px** (Gate A was failing on
-    Linux before this branch). Cost: ocrmac has not read the new fixture.
-14. Migration `0040` sets **`maintenance_work_mem = 1GB` and builds the
-    vector index serially**, and takes the table lock before its `DELETE`.
-    Cost: on a host with little free memory the build could use up to 1 GB.
-15. Smaller ones: `config.example.toml` left alone (it does not name the
-    chunking setting); the walk's match clause and arm 5's statement are
-    exposed as pure functions so the plan tests explain production SQL; a
-    synonym test's fixture was corrected (`plainto_tsquery('e-mail')` needs
-    the compound); the stale CLAUDE.md claims the review listed were
-    corrected in place.
-
-**Deferred from the review** (minor; not fixed, not filed):
+**Deferred from #477's review** (minor; not fixed, not filed):
 - Arm 5 does not skip an alternative with no required term (`invoice OR
   -zzzz` matches nearly every chunk: 307 ms and zero-score votes). Arm 2
   has the same shape for bodies.
@@ -283,7 +187,10 @@ Mine, made while building (each is in the PR description with its cost):
   a fake embedding class.
 - Pre-existing, seen by the reviewer: `-²` (and `invoice -²`) returns
   nothing; `a OR c -b` applies `-b` to the whole message (#419's code).
+
 ## Open decisions & risks
+
+In this list #477 is merged; on the Mac it is not deployed yet.
 
 00000. **#477 changes how every search statement is planned**, not only
        the new ones: none is server-prepared any more and each retrieval
@@ -291,8 +198,7 @@ Mine, made while building (each is in the PR description with its cost):
        DGX copy. Arms 2–4 (unchanged SQL) are covered too. If a search gets
        slower on the Mac after the deploy, look there first
        (`search/retrieval_plan.py`).
-0000a. **Keyword search over attachments was not measured on the Mac** and
-       not as a whole ranked search anywhere. Scaling the DGX numbers by
+0000a. **Keyword search over attachments was not measured on the Mac.** Scaling the DGX numbers by
        three suggests ~110–140 ms there for the date page with two common
        words; that is an estimate.
 0000b. **Text extracted before pypdf 7 keeps its split codes** (`QX7 -KLM`),
@@ -376,7 +282,7 @@ git fetch --prune origin                 # ALWAYS first
 git switch main && git pull --ff-only
 git log --oneline -1 origin/main         # THE authority
 gh pr list --state all --limit 4
-gh pr checks 477
+gh pr checks 478
 gh api 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' --jq '.[].number'
 gh issue list --limit 200 --json number --jq length
 
@@ -404,18 +310,17 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # Mac 4784 (session 102); DGX with #477: 4939 + 2 skipped (session 105; 4:55 before the final review's 17 tests)
-uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 173 files with #477
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #478: 4950 + 2 skipped (session 106); Mac 4784 (session 102)
+# Faster (2:13 against ~5 min): split tests/test_*.py into 4 lists and run 4
+# pytest processes at once, each with its OWN database in LOCALMAIL_TEST_DSN
+# (create database localmail_shard_N; drop them afterwards). Never two on one.
+uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 174 files with #478
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm test -- --run && npm run check   # 540, session 99
 cd gui/src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings   # 159, session 103
 ```
 
-The latest migration on `main` is **`0039_drop_messages_headers_gin.sql`**;
-#477 adds **`0040_attachment_chunks_fts.sql`**, after which the next free
-slot is `0041_*.sql`.
-
-For #477's deploy, replace the one-line deploy above with: stop the
-daemon, pull, sync, `estimate-upgrade`, `init-db`, start the daemon,
-restart serve.
+The latest migration on `main` is **`0040_attachment_chunks_fts.sql`**; the
+next free slot is `0041_*.sql`. On the Mac `0040` is still to come: use the
+stop-first order in "What's next" 2, not the one-line deploy above.

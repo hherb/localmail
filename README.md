@@ -608,6 +608,23 @@ alongside `blobs_claimable: 16000` is the honest reading: nothing left to
 apart and stay that way, widening `extractor_mime_allowlist` — or accepting
 the skips — is the decision to make.
 
+### `attachment_texts_unchunked`: extracted, not yet searchable
+
+An attachment's text is found by search, by keyword or by meaning, only once
+it has been cut into chunks. `attachment_texts_unchunked` counts the
+documents whose text is stored and not yet chunked; the embed worker (or
+`localmail embed-backfill`) drains it to zero. It is non-zero right after the
+upgrade to migration `0040`: until then a document was cut off at 1,000,000
+characters, and the migration puts every document that was cut back in this
+queue so that it is chunked whole.
+
+A document is chunked whole, whatever its length
+([#475](https://github.com/hherb/localmail/issues/475)).
+`search.extractor_max_extracted_chars` (unset by default) brings a limit
+back: text past it is neither embedded nor searchable. Without one, a very
+large text attachment (`extractor_max_blob_bytes` admits 50 MB) becomes tens
+of thousands of chunks to embed and index.
+
 ### Scanned PDFs and OCR
 
 A PDF whose pages are images carries no text stream, so the pure-Python
@@ -828,6 +845,7 @@ older server would silently ignore or misread:
 | 4 | Web-search syntax in the search query: `OR`, `"phrase"`, `-word` |
 | 5 | Attachment file names match the query; `attachment_filename` and `attachments` in `fields`; paging past a pool grow no longer repeats page 1 |
 | 6 | `filters.attachment_name` (DSL `attachment_name:`) and the `date_local` hit field |
+| 7 | The query's words match attachments' extracted text; `-word` excludes on it; a date-sorted hit found only through an attachment carries a snippet |
 
 ### Giving another process access (API keys)
 
@@ -1253,8 +1271,12 @@ An unknown or empty `fields`, a `fields` list of more than 48 entries
 non-integer `snippet_chars`, is a 400 problem+json. That holds for a caller granted no
 accounts too. Omit both for today's response, unchanged.
 
-A search with no free text (filters only, or `sort=date`) takes the date walk,
-which returns an empty snippet. There `snippet_chars` has nothing to size.
+A search with no free text (filters only), and any `sort=date` search, takes
+the date walk, which returns an empty snippet. The one exception
+(`api_minor` ≥ 7): on `sort=date`, a hit that matched only through an
+attachment's text carries a snippet from the matching passage, sized by
+`snippet_chars`, with `attachment_filename` naming the file. A hit whose
+subject, body or file names matched still has none.
 
 Example, the smallest useful hit for an agent:
 `{"query": "invoice", "fields": ["message_id", "subject", "date", "snippet"], "snippet_chars": 120}`.
@@ -1586,8 +1608,9 @@ query's wins; `account:` and `folder:` are combined with `--account` and
 (a usage error, exit 2).
 
 An excluded word is excluded on every ordering, `--smart` synonyms included;
-it is matched against the message's subject, body, addresses and (since
-`api_minor` 5) attachment file names, not the attachments' extracted text. Required words and phrases are exact on `sort=date` (HTTP and
+it is matched against the message's subject, body, addresses, (since
+`api_minor` 5) attachment file names and (since `api_minor` 7) the
+attachments' extracted text. Required words and phrases are exact on `sort=date` (HTTP and
 MCP; the CLI has no sort flag); the default relevance ordering also returns
 semantic neighbours that lack them.
 A query of only exclusions (`-anthropic`) has nothing to rank, so it is
@@ -1603,6 +1626,18 @@ the message: split between the two, the words match neither (the relevance
 ordering's semantic neighbours can still return it). A query that a message
 with no words at all would satisfy (`-acme OR -beta`) is matched against the
 message alone, never its file names.
+
+Words also match the **extracted text of attachments** (`api_minor >= 7`,
+[#475](https://github.com/hherb/localmail/issues/475)), as keywords and not
+only by meaning: a booking code, an invoice number or a name that occurs
+only inside a PDF finds the message, ranked first under the relevance
+ordering and listed under `sort=date`. The whole document is read, however
+long. The rule is per document: the required words must all occur in one
+attachment (anywhere in it), or all in the message, or all in the file
+names. A word in the body and another in the attachment, or in two
+different attachments, match lexically neither. A `"phrase"` matches where
+its words are adjacent in the document. Text is only searchable once the
+attachment has been extracted and chunked (`localmail search-status`).
 
 DSL operators: `from:`, `to:`, `subject:`, `label:`, `account:`, `folder:`,
 `account_id:N`, `folder_id:N`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,

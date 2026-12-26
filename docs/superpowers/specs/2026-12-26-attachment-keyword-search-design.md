@@ -195,6 +195,14 @@ A new pure module (no IO), in the shape of `attachment_names.py`. It owns:
 Every consumer below composes these, so the date walk, the two arms and the
 exclusion cannot disagree about what a match is.
 
+> **As built, the three SQL shapes above changed** (same matches; see
+> "Measured as built" below for why). The per-document match is one index
+> scan per term, combined with `INTERSECT` (required), `EXCEPT` (excluded)
+> and `UNION` (alternatives). The join to messages is
+> `CROSS JOIN LATERAL (SELECT … FROM messages WHERE attachments @> … OFFSET 0)`.
+> The exclusion asks for the chunks holding any excluded term, as a
+> positive tsquery, and not through `!!`.
+
 **A phrase or a word is never lost at a chunk edge.** Chunks are 512 tokens
 with 64 overlapping (`split_by_tokens`), so any run of up to 65 tokens lies
 whole inside some chunk. A cut can leave a word fragment at a chunk's edge
@@ -314,6 +322,64 @@ So:
 - **Eval**: `run_attachment_eval.py` gains exact-code queries (a code that
   occurs only in an attachment must rank first).
 
+## Measured as built
+
+On a fresh scratch copy of the DGX archive (40,266 messages; 33,336
+attachment chunks over 4,335 documents once the three cut documents were
+re-chunked), through the code that ships, with the server's own settings
+(`jit` on, `shared_buffers` 128 MB). Medians of five warm runs,
+milliseconds; `main` is the same script against `main`'s code. Dropped
+afterwards. **Not measured on the Mac.**
+
+**Migration `0040`** through `init-db`: 7.0 s. It deleted the 1,790 chunks
+of three cut documents, which then re-chunked whole into 2,469 in 2.6 s
+(embedding them is extra). The GIN index is 34 MB.
+
+| Query | documents | date page | `main` | arm 1 | `main` | arm 5 | snippet lookup |
+|---|---|---|---|---|---|---|---|
+| `trimaran` | 8 | 5.1 | 0.6 | 2.3 | 0.6 | 1.4 | 2.3 |
+| `invoice` | 1,500 | 38 | 10.6 | 50 | 25 | 24 | 2.9 |
+| `qantas` | 538 | 18 | 11.9 | 50 | 23 | 22 | 0.7 |
+| absent word | 0 | 2.8 | 1.1 | 1.0 | 0.3 | 0.6 | 0 |
+| `the` | 3,053 | 174 | 2.4 | 441 | 153 | 232 | 2.2 |
+| `trimaran kendrick` | 6 | 4.9 | 0.7 | 1.5 | 0.4 | 0.9 | 2.1 |
+| `qantas invoice` | 447 | 17 | 3.1 | 34 | 5.7 | 5.7 | 5.8 |
+| `invoice total` | 1,236 | 28 | 3.2 | 46 | 7.3 | 20 | 5.5 |
+| `the invoice` | 1,006 | 141 | 11.8 | 186 | 26 | 18 | 4.8 |
+| `"tax invoice" gst` | 1,016 | 31 | 2.5 | 39 | 2.7 | 20 | 6.2 |
+| `-qantas` | | 12 | 1.4 | | | | |
+| `qantas -invoice` | 91 | 44 | 11 | 74 | 28 | 49 | 1.1 |
+| `invoice OR qantas` | 1,591 | 36 | 5.9 | 139 | 31 | 129 | 2.8 |
+
+The date page includes the snippet lookup and planning (about 3 ms a
+statement, since none is prepared). Arm 1 is inside the budget (twice the
+"reduce time" column above) for three of the four two-word queries and
+13 ms over for `"tax invoice" gst` (39 against 26). A whole ranked search
+(five arms and the embedding) was **not** measured: the scratch copy holds
+no message chunks.
+
+Four things the first build got wrong, each found by this measurement and
+none visible in a test at fixture scale:
+
+- **A prepared statement's generic plan.** psycopg prepares a statement
+  after its fifth run on a connection and Postgres then stops planning for
+  the words: the date page for `invoice total` took 150 ms for ten runs and
+  7 s from the eleventh. Every retrieval statement is now sent unprepared
+  (`retrieval_plan.PREPARE_RETRIEVAL`).
+- **The one-scan aggregate.** It read, and re-read for every `bool_or`,
+  each chunk holding any term: arm 1 took 226 ms for `invoice total` and
+  483 ms for `the invoice`. Per-term index scans take 46 and 186.
+- **The join to messages as `JOIN … ON`.** With the document count
+  under-estimated (13 for 538), the planner scanned `messages` and tested
+  every message against every document: arm 1 took 3.1 s for `qantas` and
+  9 s for `invoice OR qantas`. The lateral form cannot be reordered.
+- **JIT.** The planner expects 403 messages a document (1.4 is real), so
+  the lateral form is costed past `jit_above_cost`: 158 ms of compilation
+  ahead of 22 ms of work. A retrieval transaction runs with `jit` off.
+
+And the exclusion through `!!` could not use the index: 105 ms for
+`-qantas`, 5 ms as a positive tsquery.
+
 ## Decided since the draft
 
 1. Words split between the body and an attachment, or between two
@@ -333,7 +399,15 @@ So:
 - With no chunking limit, a very large text attachment (a 50 MB CSV is
   admitted by `extractor_max_blob_bytes`) produces tens of thousands of
   chunks to embed and index. The setting is the way back.
-- Arm 1's combined shape was **not measured**; its two parts were.
+- Arm 1's combined shape was **not measured**; its two parts were. (It
+  is now: "Measured as built".)
+- A word that occurs in most documents (`the`) costs 170 ms on the date
+  page and 440 ms in arm 1 on the DGX, where it took 2 ms and 150 ms. A
+  natural-language query holding one beside a rarer word costs far less
+  (`the invoice`: 141 and 186), because only the documents holding every
+  word are ranked.
+- An excluded word's array is computed once per arm, so five times in a
+  ranked search.
 
 ## Left to the builder
 

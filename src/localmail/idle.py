@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from .heartbeat import safe_heartbeat
-from .idle_wait import wait_for_idle
+from .idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings, bye_text, wait_for_idle
 from .imap_client import open_connection
 from .sync import sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
@@ -36,6 +36,10 @@ MAX_BACKOFF_SECONDS = 60.0
 # `imap_timeout_s` (60 s) would outlast the daemon's 30 s shutdown grace.
 STOP_REPLY_SECONDS = 5.0
 RFC2177_IDLE_LIMIT_S = 29 * 60  # RFC 2177: a server may end an IDLE after this
+
+
+class ServerSaidBye(ConnectionError):
+    """The server ended the connection during an IDLE and said why."""
 
 
 def run_inbox_idle_loop(ctx: WorkerContext) -> None:
@@ -81,8 +85,9 @@ def _one_inbox_session(ctx: WorkerContext) -> None:
                        account_id=ctx.account_id, state="idle")
         try:
             renew_at = time.monotonic() + ctx.idle_renew_seconds
+            early_endings = EarlyEndings()
             while not ctx.stop.is_set():
-                renew_at = _idle_step(ctx, imap, account_id, renew_at)
+                renew_at = _idle_step(ctx, imap, account_id, renew_at, early_endings)
         finally:
             _end_idle(ctx, imap)
 
@@ -102,10 +107,17 @@ def _end_idle(ctx: WorkerContext, imap: Any) -> None:
                         ctx.account.name, exc)
 
 
-def _idle_step(ctx: WorkerContext, imap: Any, account_id: int, renew_at: float) -> float:
+def _idle_step(
+    ctx: WorkerContext,
+    imap: Any,
+    account_id: int,
+    renew_at: float,
+    early_endings: EarlyEndings,
+) -> float:
     """Wait briefly for IDLE notifications. If any came, if the renewal deadline
     is reached, or if the wait ended early, sync INBOX and re-issue IDLE (a
     connection the server closed raises here and is reopened by the caller).
+    A BYE raises `ServerSaidBye`. `early_endings` belongs to the connection.
     Return the next renewal deadline (monotonic timestamp)."""
     safe_heartbeat(ctx.pool, worker_kind="idle",
                    account_id=ctx.account_id, state="idle")
@@ -116,6 +128,22 @@ def _idle_step(ctx: WorkerContext, imap: Any, account_id: int, renew_at: float) 
 
     if ctx.stop.is_set():
         return renew_at
+
+    # Before anything is sent: the DONE below would fail with a bare EOF, and
+    # the log would blame the network for what the server did on purpose.
+    bye = bye_text(wait.responses)
+    if bye is not None:
+        raise ServerSaidBye(
+            f"server closed the connection during IDLE: {bye or 'no reason given'}"
+        )
+
+    if early_endings.observe(wait.ended_early):
+        log.warning(
+            "%s: %d IDLE waits in a row ended early with nothing announced; "
+            "INBOX is synced after each, so mail is not missed, but something "
+            "keeps waking the connection",
+            ctx.account.name, EARLY_ENDINGS_TO_REPORT,
+        )
 
     renewal_due = time.monotonic() >= renew_at - RENEW_GUARD_SECONDS
     if not (wait.responses or wait.ended_early or renewal_due):
@@ -155,6 +183,7 @@ def _sync_inbox(ctx: WorkerContext, imap: Any, account_id: int) -> int:
             mailbox=mailbox,
             attachments_root=ctx.attachments_root,
             max_body_fetch_hold_s=ctx.max_body_fetch_hold_s,
+            should_stop=ctx.stop.is_set,
         )
     if n:
         log.info("idle sync of %s/INBOX: +%d", ctx.account.name, n)

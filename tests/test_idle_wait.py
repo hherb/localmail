@@ -14,9 +14,14 @@ import threading
 
 import pytest
 
+from imapclient.imapclient import _parse_untagged_response
+
 from localmail.idle_wait import (
+    EARLY_ENDINGS_TO_REPORT,
     EARLY_RETURN_SLACK_SECONDS,
     STOP_POLL_SECONDS,
+    EarlyEndings,
+    bye_text,
     wait_for_idle,
 )
 
@@ -114,3 +119,52 @@ def test_a_check_ending_a_hair_early_is_not_an_early_return() -> None:
 
     assert not wait.ended_early
     assert clock.now >= 105.0
+
+
+# --- the server's BYE (#480) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "text"),
+    [
+        (b"* BYE Too many simultaneous connections. (Failure)",
+         "Too many simultaneous connections. (Failure)"),
+        (b"* BYE [UNAVAILABLE] Try 5 later", "[UNAVAILABLE] Try 5 later"),
+        (b"* bye session expired", "session expired"),
+        (b"* BYE caf\xc3\xa9 \xff", "caf\u00e9 \ufffd"),
+        (b"* BYE", ""),
+    ],
+)
+def test_bye_text_is_what_the_server_wrote(line, text) -> None:
+    """imapclient hands a BYE over cut into tokens; parsed here by itself, so
+    a change in its shape fails this test and not only the live daemon."""
+    assert bye_text([EXISTS, _parse_untagged_response(line)]) == text
+
+
+def test_other_responses_are_not_a_bye() -> None:
+    fetch = (1, b"FETCH", (b"FLAGS", (b"BYE",)))
+    assert bye_text([]) is None
+    assert bye_text([EXISTS, (b"OK", b"BYE for now"), fetch, ()]) is None
+
+
+# --- early endings that keep coming (#480) -----------------------------------
+
+
+def test_a_run_of_early_endings_is_reported_once() -> None:
+    endings = EarlyEndings()
+    reported = [endings.observe(True) for _ in range(3 * EARLY_ENDINGS_TO_REPORT)]
+    assert reported.index(True) == EARLY_ENDINGS_TO_REPORT - 1
+    assert reported.count(True) == 1
+
+
+def test_a_full_wait_starts_the_run_over() -> None:
+    endings = EarlyEndings()
+    for _ in range(EARLY_ENDINGS_TO_REPORT - 1):
+        assert not endings.observe(True)
+    assert not endings.observe(False)
+    reported = [endings.observe(True) for _ in range(EARLY_ENDINGS_TO_REPORT)]
+    assert reported == [False] * (EARLY_ENDINGS_TO_REPORT - 1) + [True]
+
+
+def test_one_early_ending_is_not_worth_a_line() -> None:
+    assert EARLY_ENDINGS_TO_REPORT > 1

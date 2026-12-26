@@ -22,6 +22,7 @@ from imapclient import IMAPClient
 
 from localmail import idle as idle_mod
 from localmail.config import DaemonConfig
+from localmail.idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings
 from localmail.idle import (
     HEARTBEAT_SECONDS,
     MAX_BACKOFF_SECONDS,
@@ -43,9 +44,10 @@ class _Server:
 
     def __init__(
         self, *, drop_after_idle: bool = False, late: bytes = b"",
-        ignore_done: bool = False,
+        ignore_done: bool = False, bye: bytes | None = None,
     ) -> None:
         self._drop = drop_after_idle
+        self._bye = bye  # sent during the IDLE, then the connection is closed
         self._ignore_done = ignore_done
         self._late = late  # sent with the reply to DONE
         self.idles = 0
@@ -78,7 +80,9 @@ class _Server:
                 elif command == b"IDLE":
                     self.idles += 1
                     send(b"+ idling")
-                    if self._drop:
+                    if self._bye is not None:
+                        send((b"* BYE " + self._bye).rstrip())
+                    if self._drop or self._bye is not None:
                         conn.shutdown(socket.SHUT_RDWR)
                         return
                     stream.readline()  # DONE
@@ -129,7 +133,7 @@ def test_a_stop_during_idle_ends_the_step_promptly(connect) -> None:
     timer.start()
     started = time.monotonic()
 
-    _idle_step(ctx, client, 1, started + FAR_RENEWAL_S)
+    _idle_step(ctx, client, 1, started + FAR_RENEWAL_S, EarlyEndings())
 
     assert ctx.stop.is_set()
     assert time.monotonic() - started < PROMPT_S
@@ -141,7 +145,25 @@ def test_a_connection_the_server_closed_raises_instead_of_spinning(connect) -> N
     _server, client = connect(drop_after_idle=True)
 
     with pytest.raises((client.AbortError, OSError)):
-        _idle_step(_ctx(), client, 1, time.monotonic() + FAR_RENEWAL_S)
+        _idle_step(_ctx(), client, 1, time.monotonic() + FAR_RENEWAL_S, EarlyEndings())
+
+
+@pytest.mark.parametrize(
+    ("bye", "reason"),
+    [
+        (b"Too many simultaneous connections", "Too many simultaneous connections"),
+        (b"", "no reason given"),
+    ],
+)
+def test_the_server_s_reason_for_hanging_up_is_reported(connect, bye, reason) -> None:
+    """It was taken for new mail, and the log blamed the network: the DONE that
+    followed failed with `socket error: EOF`."""
+    _server, client = connect(bye=bye)
+
+    with pytest.raises(ConnectionError, match=reason):
+        _idle_step(
+            _ctx(), client, 1, time.monotonic() + FAR_RENEWAL_S, EarlyEndings()
+        )
 
 
 @pytest.fixture
@@ -157,7 +179,7 @@ def test_mail_announced_with_the_reply_to_done_is_synced(connect, synced) -> Non
     """A renewal ends the IDLE, and the server may announce mail as it does."""
     server, client = connect(late=b"* 1 EXISTS")
 
-    _idle_step(_ctx(), client, 7, time.monotonic())  # renewal due
+    _idle_step(_ctx(), client, 7, time.monotonic(), EarlyEndings())  # renewal due
 
     assert synced == [7]
     assert server.idles == 2
@@ -168,7 +190,7 @@ def test_a_renewal_syncs_mail_nobody_announced(connect, synced) -> None:
     the previous sync, and polling skips INBOX, so nothing else would fetch it."""
     server, client = connect()
 
-    _idle_step(_ctx(), client, 7, time.monotonic())  # renewal due
+    _idle_step(_ctx(), client, 7, time.monotonic(), EarlyEndings())  # renewal due
 
     assert synced == [7]
     assert server.idles == 2
@@ -196,10 +218,37 @@ def test_an_early_wake_on_a_live_connection_renews_it(connect, synced) -> None:
     imap = _WokenForNothing()
     before = time.monotonic()
 
-    renew_at = _idle_step(_ctx(), imap, 1, before + 1.0)
+    renew_at = _idle_step(_ctx(), imap, 1, before + 1.0, EarlyEndings())
 
     assert imap.calls == ["done", "idle"]
     assert renew_at >= before + FAR_RENEWAL_S
+
+
+def test_a_session_woken_for_nothing_again_and_again_says_so_once(
+    synced, monkeypatch, caplog,
+) -> None:
+    """Each wake costs a renewal and an INBOX sync, and nothing used to show it."""
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(idle_mod, "_ensure_inbox_row", lambda ctx: (1, None))
+    ctx = _ctx()
+
+    class _Imap(_WokenForNothing):
+        def select_folder(self, name: str) -> None: ...
+
+        def idle_check(self, timeout: float) -> list:
+            if len(synced) > 2 * EARLY_ENDINGS_TO_REPORT:
+                ctx.stop.set()
+            return super().idle_check(timeout)
+
+    monkeypatch.setattr(
+        idle_mod, "open_connection", lambda *a, **k: contextlib.nullcontext(_Imap())
+    )
+    _one_inbox_session(ctx)
+
+    woken = [r for r in caplog.records if "ended early" in r.getMessage()]
+    assert len(woken) == 1
+    assert woken[0].levelname == "WARNING"
+    assert "acct" in woken[0].getMessage()
 
 
 def test_a_stop_with_mail_pending_does_not_start_a_sync(connect, synced) -> None:
@@ -211,7 +260,7 @@ def test_a_stop_with_mail_pending_does_not_start_a_sync(connect, synced) -> None
             return [(1, b"EXISTS")]
 
     imap = _StopsWithMail()
-    _idle_step(ctx, imap, 1, time.monotonic() + FAR_RENEWAL_S)
+    _idle_step(ctx, imap, 1, time.monotonic() + FAR_RENEWAL_S, EarlyEndings())
 
     assert imap.calls == []
     assert synced == []

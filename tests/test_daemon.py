@@ -18,6 +18,7 @@ from localmail import idle as idle_mod
 from localmail import poller as poll_mod
 from localmail.config import AccountConfig
 from localmail.idle import _idle_step, _one_inbox_session
+from localmail.idle_wait import EarlyEndings
 from localmail.poller import _one_poll_pass
 from localmail.sync import upsert_mailbox
 from localmail.worker import WorkerContext
@@ -106,7 +107,7 @@ def test_idle_step_returns_same_deadline_when_nothing_happens(
 
     ctx = make_ctx(pool, tmp_path, threading.Event())
     renew_at = time.monotonic() + 60.0
-    new_renew = _idle_step(ctx, imap, account_id, renew_at)
+    new_renew = _idle_step(ctx, imap, account_id, renew_at, EarlyEndings())
     assert new_renew == renew_at  # nothing happened, deadline unchanged
     assert imap.idle_done_call_count == 0
 
@@ -127,7 +128,7 @@ def test_idle_step_syncs_and_re_idles_on_new_mail(pool, tmp_path: Path):
     ctx = make_ctx(pool, tmp_path, threading.Event())
     renew_at = time.monotonic() + 60.0
 
-    new_renew = _idle_step(ctx, imap, account_id, renew_at)
+    new_renew = _idle_step(ctx, imap, account_id, renew_at, EarlyEndings())
 
     assert imap.idle_done_call_count == 1
     assert imap.idle_call_count == 2  # one initial + one re-issue after sync
@@ -151,7 +152,9 @@ def test_idle_step_renews_idle_when_deadline_passed(pool, tmp_path: Path):
 
     ctx = make_ctx(pool, tmp_path, threading.Event())
     # Deadline already past.
-    new_renew = _idle_step(ctx, imap, account_id, renew_at=time.monotonic() - 1)
+    new_renew = _idle_step(
+        ctx, imap, account_id, time.monotonic() - 1, EarlyEndings()
+    )
 
     assert imap.idle_done_call_count == 1
     assert imap.idle_call_count == 2  # initial + renewed
@@ -176,8 +179,9 @@ def test_one_inbox_session_syncs_backlog_then_idles(
 
     stop = threading.Event()
     ctx = make_ctx(pool, tmp_path, stop)
-    # Make the IDLE loop exit on the first iteration.
-    stop.set()
+    # Leave as soon as IDLE begins. Not before: a stop also ends the sync.
+    enter_idle = imap.idle
+    monkeypatch.setattr(imap, "idle", lambda: (enter_idle(), stop.set()))
 
     _one_inbox_session(ctx)
 

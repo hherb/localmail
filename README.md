@@ -202,9 +202,11 @@ a child and binds a Unix control socket at
 budget the daemon spends winding its worker threads down, not a per-thread
 timeout: every worker is signalled first and they wind down concurrently, so
 the budget bounds the slowest one rather than their sum. An idle daemon stops in
-a second or two; the budget is for a worker caught mid-sync. If threads are still
-running when it is exhausted, the daemon logs a warning naming the budget and
-those threads, which is the signal to raise it.
+a second or two; a worker caught mid-sync finishes the batch it is on (up to 50
+messages) and the next run resumes from there. If threads are still running when
+the budget is exhausted, the daemon logs a warning naming the budget and those
+threads, then one with each thread's stack. Raise the budget if they were
+downloading a batch; anything else in the stack is worth a look first.
 
 The supervisor deliberately waits **longer** than that before escalating
 SIGTERM to SIGKILL — the child is still closing its connection pool and exiting

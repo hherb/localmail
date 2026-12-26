@@ -723,6 +723,7 @@ def sync_mailbox(
     account_id: int,
     mailbox: MailboxRow,
     attachments_root: Path,
+    should_stop: Callable[[], bool] | None,
     max_messages: int | None = None,
     progress: Callable[[str], None] | None = None,
     max_body_fetch_hold_s: float = DEFAULT_MAX_BODY_FETCH_HOLD_S,
@@ -732,6 +733,11 @@ def sync_mailbox(
     If `max_messages` is set, fetch at most that many UIDs in this run. The
     mailbox's `uidnext` checkpoint advances to the highest UID processed, so
     the next run resumes where this one stopped.
+
+    `should_stop` is asked before each batch, when everything done so far is
+    checkpointed; True ends the pass there (#479). It has no default because
+    a worker that forgot it would be deaf to a stop, silently. None is for a
+    caller that has no stop event, such as the one-shot CLI.
     """
 
     def _emit(msg: str) -> None:
@@ -805,6 +811,12 @@ def sync_mailbox(
     # stamped. Read once per run — a run is short next to any sane hold window.
     now = db_now(conn)
     for chunk in _batches(uids, BATCH_SIZE):
+        if should_stop is not None and should_stop():
+            log.info(
+                "stop requested: leaving %s after %d of %d message(s); the next "
+                "run resumes at the checkpoint", mailbox.name, seen, len(uids),
+            )
+            break
         fetched = imap.fetch(chunk, [b"BODY.PEEK[]", b"FLAGS", b"INTERNALDATE"])
         for uid in chunk:
             data = fetched.get(uid) or fetched.get(int(uid)) or {}
@@ -820,8 +832,8 @@ def sync_mailbox(
                 # skipping it matters: whatever empties one BODY[] tends to empty
                 # the whole tail, and each probe is a round trip bounded only by
                 # `imap_timeout_s` against an already-sick server, while the
-                # worker holds its pool connection and never checks the stop
-                # event in between.
+                # worker holds its pool connection and does not check the stop
+                # event until the batch ends.
                 if server_emptying_bodies or _uid_still_on_server(imap, uid, mailbox.name):
                     server_emptying_bodies = True
                     # "Still present" is not "will ever be fetchable" — a
@@ -995,6 +1007,7 @@ def sync_account(
             account_id=account_id,
             mailbox=mailbox,
             attachments_root=attachments_root,
+            should_stop=None,
             max_messages=max_messages,
             progress=progress,
             max_body_fetch_hold_s=max_body_fetch_hold_s,

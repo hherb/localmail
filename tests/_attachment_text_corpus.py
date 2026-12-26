@@ -86,3 +86,68 @@ def seed_message(
         row = cur.fetchone()
         assert row is not None
         return int(row[0])
+
+
+class FakeEmbeddings:
+    """A constant embedding: the vector arms then rank nothing apart, so a
+    ranking assertion is about the lexical arms."""
+    name = "s"
+    model = "s"
+    dimension = 768
+
+    def embed_documents(self, texts):
+        return [[1.0] * 768 for _ in texts]
+
+    def embed_query(self, text):
+        return [0.5] * 768
+
+    def health_check(self):
+        pass
+
+
+#: Words chosen to occur nowhere else in the corpus.
+ISSUE_WORD = "blackbutt"
+ISSUE_CODE = "QX7-KLM"
+
+
+def seed_issue_archive(conn: psycopg.Connection) -> dict[str, int]:
+    """The #475 report's shape, plus the cases its design rules on.
+
+    Returns ids by name; ``acct_a`` / ``acct_b`` are the two accounts.
+    Messages are dated in insertion order (``day``), oldest first.
+    """
+    a, b = seed_account(conn, "a"), seed_account(conn, "b")
+    ids: dict[str, int] = {"acct_a": a, "acct_b": b}
+    timber = seed_document(conn, "timber", [
+        "Decking quote for the back verandah",
+        f"Species: {ISSUE_WORD}, 140 mm boards"])
+    code = seed_document(conn, "code", [
+        f"Booking reference {ISSUE_CODE} is confirmed"])
+    far = seed_document(conn, "far", {0: "alpha is here", 3: "omega is there"})
+    left = seed_document(conn, "left", ["alpha only"])
+    right = seed_document(conn, "right", ["omega only"])
+    shared = seed_document(conn, "shared", ["the quarterly zanzibar report"])
+    secret = seed_document(conn, "secret", ["kryptonite price list"])
+
+    def add(key: str, account: int, **kw) -> None:
+        ids[key] = seed_message(conn, account, key, day=len(ids), **kw)
+
+    # Fillers first, so a lexical hit never wins a tie by having the
+    # lowest id.
+    add("filler1", a, subject="Lunch", body="are you free on friday")
+    add("filler2", a, subject="Minutes", body="minutes of the meeting")
+    add("timber", a, attachments=[("quote.pdf", timber)])
+    add("code", a, subject="Your trip", attachments=[("booking.pdf", code)])
+    add("far", a, attachments=[("far.pdf", far)])
+    add("two_attachments", a,
+        attachments=[("left.pdf", left), ("right.pdf", right)])
+    add("body_and_attachment", a, body="omega appears in the body",
+        attachments=[("left-again.pdf", left)])
+    add("shared1", a, attachments=[("report.pdf", shared)])
+    add("shared2", a, attachments=[("report-copy.pdf", shared)])
+    add("shared3", b, attachments=[("report.pdf", shared)])
+    add("invoice_secret", a, subject="Invoice", body="invoice attached",
+        attachments=[("prices.pdf", secret)])
+    add("invoice_plain", a, subject="Invoice", body="invoice attached")
+    conn.commit()
+    return ids

@@ -839,7 +839,7 @@ class Searcher:
         keyspace, so the user can scroll back arbitrarily far.
 
         Uses the same ``messages.fts_v2`` column (plus attachment file
-        names, #426) and the shared
+        names, #426, and attachment text per document, #475) and the shared
         ``build_lexical_tsquery`` matcher as ``arm_bm25_messages`` so recall is
         identical for the lexical case — including ``--smart`` expansion terms,
         which OR into the FTS match here exactly as they do in the hybrid arms.
@@ -849,8 +849,7 @@ class Searcher:
         flow through ``_message_where`` either way — the exclusions again
         here so an OR-ed expansion term cannot bring an excluded word back.
         """
-        from localmail.search.arms import _message_where, build_lexical_tsquery
-        from localmail.search.attachment_names import names_match_sql
+        from localmail.search.arms import _message_where, message_text_match_sql
 
         where_extra, where_params = _message_where(parsed)
         match_params: list[Any] = []
@@ -858,13 +857,9 @@ class Searcher:
         # records, so the two cannot disagree (#326).
         walk = walk_for_text(parsed.free_text)
         if walk == "text":
-            tsq_sql, tsq_params = build_lexical_tsquery(
-                parsed.free_text, parsed.expansion_terms
-            )
-            # File names match as in arm 1 (#426).
-            match_clause = (f"(m.fts_v2 @@ {tsq_sql}"
-                            f" OR {names_match_sql(tsq_sql)})")
-            match_params.extend([*tsq_params, *tsq_params, *tsq_params])
+            # The message, its file names (#426) or the text of a document
+            # it carries (#475).
+            match_clause, match_params = message_text_match_sql(parsed)
         else:
             # No free text: the walk is over the whole (filtered) archive.
             # This is the branch that used to be _list_recent_messages, which

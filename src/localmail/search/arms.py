@@ -22,7 +22,9 @@ from localmail.search.attachment_names import (
     NAME_CONTAINS_SQL, NAMES_TSV_SQL, names_match_sql,
 )
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
-from localmail.search.attachment_text_match import carries_document_sql
+from localmail.search.attachment_text_match import (
+    carries_document_sql, message_exclusion_sql, message_match_sql,
+)
 from localmail.search.query import ParsedQuery, SearchFilters
 from localmail.search.searcher import ArmHit
 
@@ -118,15 +120,19 @@ def _message_where(parsed: ParsedQuery) -> tuple[str, list[Any]]:
     Applied by every retrieval path, not left to the lexical tsquery: the
     vector arms match no words, ``arm_bm25_chunks`` negates per chunk, and an
     OR-ed ``--smart`` synonym bypasses the free text's ``!word`` (#419). The
-    exclusion reads ``fts_v2`` (subject, body, addresses) and the file
-    names, since both match a positive word (#426); a word that only an
-    attachment's extracted text contains does not exclude its message.
+    exclusion reads everything a positive word can match: ``fts_v2``
+    (subject, body, addresses), the file names (#426), and the extracted
+    text of the message's attachments (#475, any chunk of any of them).
     """
     sql, params = _filter_sql(parsed.filters)
     if parsed.excluded_text:
         sql += (" AND m.fts_v2 @@ websearch_to_tsquery('simple', %s)"
                 f" AND {NAMES_TSV_SQL} @@ websearch_to_tsquery('simple', %s)")
         params = [*params, parsed.excluded_text, parsed.excluded_text]
+    attachment_exclusion = message_exclusion_sql(parsed)
+    if attachment_exclusion is not None:
+        sql += f" AND {attachment_exclusion[0]}"
+        params = [*params, *attachment_exclusion[1]]
     return sql, params
 
 
@@ -156,6 +162,29 @@ def build_lexical_tsquery(
         [free_sql, *["plainto_tsquery('simple', %s)"] * len(expansion_terms)]
     )
     return f"({inner})", [free_text, *expansion_terms]
+
+
+def message_text_match_sql(parsed: ParsedQuery) -> tuple[str, list[Any]]:
+    """The date walk's text match, a predicate on ``m``: the query matches
+    the message (``fts_v2``), its attachments' file names (#426), or the
+    extracted text of a document it carries (#475).
+
+    Three halves OR-ed, never one match over a concatenation, so each keeps
+    its own index. The price is the one ``attachment_names`` states: the
+    required words must all sit in one half (and, for attachment text, in
+    one document). The attachment half is absent for a query with no
+    positive term; see ``attachment_text_match``.
+    """
+    tsq_sql, tsq_params = build_lexical_tsquery(
+        parsed.free_text, parsed.expansion_terms
+    )
+    parts = [f"m.fts_v2 @@ {tsq_sql}", names_match_sql(tsq_sql)]
+    params: list[Any] = [*tsq_params, *tsq_params, *tsq_params]
+    attachment_match = message_match_sql(parsed)
+    if attachment_match is not None:
+        parts.append(attachment_match[0])
+        params.extend(attachment_match[1])
+    return "(" + " OR ".join(parts) + ")", params
 
 
 def arm_bm25_messages(

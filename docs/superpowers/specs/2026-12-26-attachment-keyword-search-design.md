@@ -411,6 +411,31 @@ one of that size): 28 s through the shipped file. It now sets
 pgvector reports leaving memory at 28,367 vectors, and a parallel build
 with more memory fails in the DGX container (`/dev/shm` is 64 MB).
 
+**A long query (final review of #477).** The chain nested one subquery per
+required term, and Postgres' parser refuses a statement at about 720 of
+them (`memory exhausted`), so a pasted page was an unhandled 500 on both
+sorts where `main` answers it. The per-term `NOT EXISTS` nested the same
+way and its planning time grew with the square of the count (15 s for
+1,500 excluded terms on an empty database). Now:
+
+- only the 32 longest required terms of a group are chained; the rest are
+  one `bool_or` each over the chunks of the documents the chain leaves;
+- a group's excluded terms are one `NOT EXISTS`;
+- a term repeated in a group is looked up once;
+- past 2,000 terms (`MAX_QUERY_TERMS`) attachment text is not searched,
+  because the `||` and `UNION` lists are refused too (`stack depth limit
+  exceeded`, between 3,000 and 8,000 terms). An exclusion of that many
+  terms is still applied, negated whole and without the index, and parses
+  as far as the message's own exclusion does (8,000 terms, not 20,000).
+
+Compared on a scratch copy of the DGX's `attachment_chunks` (32,657 chunks,
+4,335 documents), old against new, over the opening words of a real
+36-chunk document: the two return the same documents at every length, and
+the new form is as fast or faster (100 words: 24 ms and 6 ms; 600 words:
+194 and 35; 3,000 words, which real text's own "or"s split into groups
+short enough for the old form to parse: 1,027 and 311). Sixty of the
+commonest words: 715 and 801 ms; 50 excluded words: 134 and 152 ms.
+
 ## Decided since the draft
 
 1. Words split between the body and an attachment, or between two

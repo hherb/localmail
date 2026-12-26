@@ -6723,6 +6723,35 @@ for the full design.
       nothing here knows a word's frequency. A term with no lexeme (`²`)
       is ignored, as Postgres ignores it, and a group of nothing but such
       terms matches no document.
+    - **The statement's nesting does not grow with the query (final review
+      of #477).** One nested subquery per required term made Postgres'
+      parser refuse a query of about 720 words (`memory exhausted`): an
+      unhandled 500 on both sorts, for a pasted page `main` answers. Only
+      the `_MAX_CHAIN_TERMS` (32) longest terms are chained; the rest are
+      one `bool_or` each over the chunks of the documents the chain leaves
+      (the dropped aggregate shape, now over a handful of documents). A
+      group's excluded terms are **one** `NOT EXISTS`: nested per term,
+      planning took 15 s for 1,500 of them on an empty database. A term
+      repeated in a group is looked up once.
+      - **Past `MAX_QUERY_TERMS` (2,000) attachment text is not searched**:
+        the `||` and `UNION` lists are refused too (`stack depth limit
+        exceeded`, between 3,000 and 8,000 terms). An **exclusion** of that
+        many terms is still applied, as `fts @@ !!websearch_to_tsquery(…)`
+        (one parameter, no index); it parses as far as the message's own
+        exclusion does (8,000 terms, not 20,000).
+      - Old against new on a scratch copy of the DGX chunks: identical
+        documents at every length, and as fast or faster (600 pasted
+        words: 194 ms and 35 ms). The spec has the table.
+      - Pinned in `tests/test_attachment_text_match.py` (nesting equal at
+        64 and at 2,000 terms; Postgres runs the 2,000-term statements; a
+        document lacking one unchained word is refused) and end to end in
+        `tests/test_attachment_keyword_search.py`. Nine mutations each
+        fail a test.
+      - **The two index-eligibility plan tests turn index scans off as
+        well as sequential ones.** With only `enable_seqscan = off` the
+        planner could walk `attachment_chunks_blob_idx` for the `DISTINCT`
+        and filter on `fts`, depending on statistics: one failed on the
+        shared test database right after autoanalyze visited the table.
     - **Messages are matched as `m.id = ANY(ARRAY(SELECT …))`**, never
       `EXISTS` or `IN`: the array is computed once, so the planner can still
       take the primary key for a rare word and the date index for a common

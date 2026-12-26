@@ -75,7 +75,8 @@ finished`. The new process started cleanly. Not investigated.
 | `2c0d983` | README, CLAUDE.md, manual, MCP description; measurements in the spec |
 | `2239f44` | Review: a later word reads only the documents still matching; longest word first |
 | `57acf3e` | Review: `0040` gives the vector-index rebuild 1 GB, builds serially, locks first; doc corrections |
-| next | this handoff |
+| `dabb5f4` | this handoff |
+| next | Final review: a query of about 720 words or more no longer fails (see below) |
 
 - **What it does:** a word, code or number that occurs only inside an
   attachment's text now finds its message by keyword, on `sort=date` and in
@@ -83,7 +84,7 @@ finished`. The new process started cleanly. Not investigated.
   on attachment text. A date-sorted hit found only through an attachment
   has a snippet. Documents are chunked whole.
 - **Verification (DGX):** full suite `4922 passed, 2 skipped` (4:55; 140
-  new tests); mypy shows only the known `imap_client.py:40`; the attachment
+  new tests; `4939` after the final review, below); mypy shows only the known `imap_client.py:40`; the attachment
   eval exits 0 (Gate A 13/13, Gate B recall 1.000 / MRR 0.942, Gate C
   pass). Mutation checks: 16 of 16 on the match, walk and arms (before the
   restructure), 8 of 8 on the unprepared-statement sites.
@@ -97,6 +98,27 @@ finished`. The new process started cleanly. Not investigated.
   ACL defect and two things to fix, both fixed: a query's cost grew with
   its length (411 ms for a ten-word question, 34 ms now), and `0040`
   rebuilt the vector index at a memory setting too small for the Mac.
+- **The final review (`/finalcheck`) found one defect, fixed:** a query
+  of about 720 or more required words was an unhandled 500 on both sorts
+  (`memory exhausted`: one nested subquery per word), where `main` answers
+  it. Only the 32 longest words are now chained and the rest are tested in
+  one pass; a group's excluded words are one `NOT EXISTS` (nested, 1,500
+  of them took 15 s to plan); past 2,000 terms attachment text is not
+  searched by keyword, and an exclusion that long is still applied without
+  the index. Old against new on a scratch copy of the DGX chunks (dropped
+  afterwards): the same documents at every length, as fast or faster
+  (600 pasted words: 194 ms and 35 ms). Nine mutations each fail a test.
+  Full suite after it: `4939 passed, 2 skipped`.
+  - Its second finding was left as ruled: with no chunking limit, one
+    emailed attachment's cost is bounded only by `extractor_max_blob_bytes`
+    (50 MB). That is ruling 3; the setting is the way back.
+  - **A plan test failed on the shared test database for a reason of its
+    own:** autoanalyze visited `attachment_chunks` during the run, and
+    with statistics the planner walked `attachment_chunks_blob_idx` where
+    the test expects the GIN index. The two index-eligibility tests now
+    turn index scans off too. `tests/test_arm_attachment_text.py`'s
+    `test_arm_5_can_use_the_fts_index` has the same shape and passed in
+    both states; if it ever fails, this is why.
 - **Measuring found four defects the tests could not see**, all fixed in
   `1c16630` and `b7605e9`: a prepared statement's generic plan (the date
   page went from 150 ms to **7 s** at its eleventh run on a connection); a
@@ -382,7 +404,7 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # Mac 4784 (session 102); DGX with #477: 4922 + 2 skipped (session 105, 4:55)
+unset VIRTUAL_ENV && uv run pytest -q              # Mac 4784 (session 102); DGX with #477: 4939 + 2 skipped (session 105; 4:55 before the final review's 17 tests)
 uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 173 files with #477
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20

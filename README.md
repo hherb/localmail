@@ -1638,6 +1638,9 @@ names. A word in the body and another in the attachment, or in two
 different attachments, match lexically neither. A `"phrase"` matches where
 its words are adjacent in the document. Text is only searchable once the
 attachment has been extracted and chunked (`localmail search-status`).
+A query of more than 2,000 distinct words does not search attachment text
+by keyword; the message and its file names are still searched, and its
+`-word` exclusions still apply to attachment text.
 
 DSL operators: `from:`, `to:`, `subject:`, `label:`, `account:`, `folder:`,
 `account_id:N`, `folder_id:N`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,

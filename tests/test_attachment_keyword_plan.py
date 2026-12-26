@@ -95,13 +95,24 @@ def test_the_exclusion_computes_its_attachment_match_once(db_conn) -> None:
     assert _chunk_scan_parents(plan) == {"InitPlan"}
 
 
+def _only_bitmap_scans(cur: psycopg.Cursor) -> None:
+    """Leave the planner the GIN index or nothing. With sequential scans
+    off alone, it may still walk ``attachment_chunks_blob_idx`` in order for
+    the ``DISTINCT`` and test ``fts`` as a filter, and whether it does
+    depends on the table's statistics: these tests failed on a database
+    that autoanalyze had just visited."""
+    cur.execute("SET LOCAL enable_seqscan = off")
+    cur.execute("SET LOCAL enable_indexscan = off")
+    cur.execute("SET LOCAL enable_indexonlyscan = off")
+
+
 def test_the_chunk_match_can_use_the_fts_index(db_conn) -> None:
     seed_issue_archive(db_conn)
     documents = matching_documents_sql(parse_query("zanzibar"))
     assert documents is not None
     with db_conn.cursor() as cur:
         # Eligibility at fixture scale: a dozen chunks are cheaper to scan.
-        cur.execute("SET LOCAL enable_seqscan = off")
+        _only_bitmap_scans(cur)
         cur.execute("EXPLAIN (FORMAT TEXT) " + documents[0], documents[1])
         text = "\n".join(r[0] for r in cur.fetchall())
     assert "attachment_chunks_fts_idx" in text
@@ -115,7 +126,7 @@ def test_the_exclusion_asks_the_index_a_positive_question(db_conn) -> None:
     exclusion = message_exclusion_sql(parse_query("invoice -zanzibar -\"a b\""))
     assert exclusion is not None
     with db_conn.cursor() as cur:
-        cur.execute("SET LOCAL enable_seqscan = off")
+        _only_bitmap_scans(cur)
         cur.execute("EXPLAIN (FORMAT TEXT) SELECT m.id FROM messages m WHERE "
                     + exclusion[0], exclusion[1])
         lines = [r[0] for r in cur.fetchall()]

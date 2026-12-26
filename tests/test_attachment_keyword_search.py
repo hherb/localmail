@@ -167,3 +167,26 @@ def test_a_ranked_search_drops_an_excluded_attachment_word(archive) -> None:
     assert ids["invoice_secret"] in _found(searcher, ids, "invoice")
     assert ids["invoice_secret"] not in _found(
         searcher, ids, "invoice -kryptonite")
+
+
+# --- a long query (review of #477) ----------------------------------------
+
+@pytest.mark.parametrize("sort", ["date", "rank"])
+def test_a_pasted_page_finds_the_document_it_came_from(
+    archive, db_conn, sort: str,
+) -> None:
+    # One nested lookup per word made Postgres refuse a query of about 720
+    # words ("memory exhausted"), which no layer mapped: a 500.
+    searcher, ids = archive
+    words = [f"page{i:04d}" for i in range(900)]
+    page = seed_document(db_conn, "page", {
+        0: " ".join(words[:300]), 1: " ".join(words[300:600]),
+        4: " ".join(words[600:])})
+    carrier = seed_message(db_conn, ids["acct_a"], "page", day=40,
+                           attachments=[("page.pdf", page)])
+    db_conn.commit()
+    found = _found(searcher, ids, " ".join(words), sort=sort)
+    if sort == "date":
+        assert found == [carrier]
+    else:
+        assert carrier in found

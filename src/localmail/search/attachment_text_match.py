@@ -31,13 +31,15 @@ can still take the primary key for a rare word and the date index for a
 common one. Every other form makes the attachment test a per-row filter
 and walks the archive for a rare or absent word (about 290 ms there).
 
-Three known imprecisions. An OR-ed alternative with no required term
+Four known imprecisions. An OR-ed alternative with no required term
 (``a OR -b``) is skipped, since an empty document satisfies it and it would
 match every document lacking a word (``names_match_sql`` turns the names
 half off for the same reason). ``term_groups`` reads an ``or`` glued to
-what follows (``or"b"``) as a word where Postgres reads an operator. And
-it reads ``-a"b c"`` as one excluded term where Postgres excludes ``a``
-and requires the phrase.
+what follows (``or"b"``) as a word where Postgres reads an operator. It
+reads ``-a"b c"`` as one excluded term where Postgres excludes ``a`` and
+requires the phrase. And a query of more than ``MAX_QUERY_TERMS`` terms
+does not search attachment text; its ``-word`` exclusions still apply to
+it.
 """
 from __future__ import annotations
 
@@ -63,10 +65,6 @@ class _Term:
     text: str
     tsquery_sql: str
 
-    def match(self) -> Sql:
-        """``c.fts @@ <this term>``."""
-        return f"c.fts @@ {self.tsquery_sql}", [self.text]
-
 
 @dataclass(frozen=True)
 class _Group:
@@ -77,17 +75,25 @@ class _Group:
 
 def _groups(parsed: ParsedQuery) -> list[_Group]:
     """The alternatives that can match a document: the free text's groups
-    that require something, then one single-term group per synonym."""
+    that require something, then one single-term group per synonym.
+
+    A term repeated within a group counts once. No alternative at all past
+    ``MAX_QUERY_TERMS`` terms: every caller then composes no attachment
+    match, as for a query with no positive term.
+    """
     groups = [
-        _Group(tuple(_Term(t, _TYPED_TERM_SQL) for t in g.required),
-               tuple(_Term(t, _TYPED_TERM_SQL) for t in g.excluded))
+        _Group(tuple(_Term(t, _TYPED_TERM_SQL)
+                     for t in dict.fromkeys(g.required)),
+               tuple(_Term(t, _TYPED_TERM_SQL)
+                     for t in dict.fromkeys(g.excluded)))
         for g in term_groups(parsed.free_text) if g.required
     ]
     groups.extend(
         _Group((_Term(term, _SYNONYM_SQL),), ())
         for term in parsed.expansion_terms
     )
-    return groups
+    terms = sum(len(g.required) + len(g.excluded) for g in groups)
+    return groups if terms <= MAX_QUERY_TERMS else []
 
 
 def _any_of(terms: Sequence[_Term]) -> Sql:
@@ -97,6 +103,25 @@ def _any_of(terms: Sequence[_Term]) -> Sql:
 
 
 _CHUNKS = "attachment_chunks c"
+
+#: How many of a group's required terms are looked up as a chain; the
+#: rest are tested in one pass over the documents the chain leaves. Each
+#: chain step nests a subquery, and Postgres' parser refuses a statement
+#: ("memory exhausted") at about 720 of them, which a pasted page reached.
+_MAX_CHAIN_TERMS = 32
+
+#: Past this many terms (repeats counted once) a query does not search
+#: attachment text. Every term is a parameter several times over and a
+#: link in a ``||`` or ``UNION`` list, and Postgres refuses those too
+#: ("stack depth limit exceeded") somewhere between 3,000 and 8,000 terms
+#: at the default ``max_stack_depth``.
+MAX_QUERY_TERMS = 2000
+
+#: "Any excluded term" for an exclusion of more than ``MAX_QUERY_TERMS``
+#: terms, which may not be dropped: the whole exclusion negated. One
+#: parameter and no index, and it parses as far as the message's own
+#: exclusion does (8,000 terms measured, not 20,000).
+_NEGATED_EXCLUSION_SQL = "!!websearch_to_tsquery('simple', %s)"
 
 
 def _among_sql(among: Sequence[bytes] | None) -> Sql:
@@ -121,6 +146,11 @@ def _group_documents(group: _Group, among: Sequence[bytes] | None) -> Sql:
     rare word few documents are left to read), nothing here knows how rare
     a word is, and the short words are the common ones.
 
+    Only the ``_MAX_CHAIN_TERMS`` longest are chained. The rest are tested
+    together, one ``bool_or`` each, over the chunks of the documents the
+    chain leaves, so the statement's nesting stops growing with the query.
+    The excluded terms are one test for the same reason.
+
     A term whose tsquery is empty (``²``, ``½``: a "word" to Python with no
     lexeme to Postgres) is ignored, as Postgres ignores it inside a whole
     query: ``OR numnode(…) = 0`` lets every document through its step (the
@@ -130,33 +160,45 @@ def _group_documents(group: _Group, among: Sequence[bytes] | None) -> Sql:
     """
     among_sql, among_params = _among_sql(among)
     several = len(group.required) > 1
+
+    def holds(term: _Term) -> Sql:
+        q = term.tsquery_sql
+        if not several:
+            return f"c.fts @@ {q}", [term.text]
+        return f"(c.fts @@ {q} OR numnode({q}) = 0)", [term.text, term.text]
+
     sql = ""
     params: list[Any] = []
     longest_first = sorted(group.required, key=lambda t: -len(t.text))
-    for position, term in enumerate(longest_first):
-        q = term.tsquery_sql
-        holds, holds_params = f"c.fts @@ {q}", [term.text]
-        if several:
-            holds = f"({holds} OR numnode({q}) = 0)"
-            holds_params = [term.text, term.text]
+    chained = longest_first[:_MAX_CHAIN_TERMS]
+    for position, term in enumerate(chained):
+        holds_sql, holds_params = holds(term)
         if position == 0:
             sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
-                   f" WHERE {holds}{among_sql}")
+                   f" WHERE {holds_sql}{among_sql}")
             params = [*holds_params, *among_params]
         else:
             sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
-                   f" WHERE {holds} AND c.sha256 = ANY(ARRAY({sql}))")
+                   f" WHERE {holds_sql} AND c.sha256 = ANY(ARRAY({sql}))")
             params = [*holds_params, *params]
+    rest = [holds(term) for term in longest_first[_MAX_CHAIN_TERMS:]]
+    if rest:
+        every = " AND ".join(f"bool_or({holds_sql})" for holds_sql, _ in rest)
+        sql = (f"SELECT c.sha256 FROM {_CHUNKS}"
+               f" WHERE c.sha256 = ANY(ARRAY({sql}))"
+               f" GROUP BY c.sha256 HAVING {every}")
+        params = [*params, *(p for _, ps in rest for p in ps)]
     if several:
         some_lexeme = " OR ".join(
             f"numnode({t.tsquery_sql}) > 0" for t in group.required)
         sql = f"SELECT g.sha256 FROM ({sql}) g WHERE {some_lexeme}"
         params += [t.text for t in group.required]
-    for term in group.excluded:
+    if group.excluded:
+        any_sql, any_params = _any_of(group.excluded)
         sql = (f"SELECT x.sha256 FROM ({sql}) x WHERE NOT EXISTS ("
                f"SELECT 1 FROM {_CHUNKS} WHERE c.sha256 = x.sha256"
-               f" AND c.fts @@ {term.tsquery_sql})")
-        params.append(term.text)
+               f" AND c.fts @@ {any_sql})")
+        params += any_params
     return sql, params
 
 
@@ -293,7 +335,10 @@ def message_exclusion_sql(parsed: ParsedQuery) -> Sql | None:
              for t in group.excluded]
     if not terms:
         return None
-    any_sql, params = _any_of(terms)
+    if len(terms) > MAX_QUERY_TERMS:
+        any_sql, params = _NEGATED_EXCLUSION_SQL, [parsed.excluded_text]
+    else:
+        any_sql, params = _any_of(terms)
     documents = (
         f"SELECT DISTINCT c.sha256 FROM {_CHUNKS} WHERE c.fts @@ {any_sql}"
     )

@@ -16,10 +16,15 @@ import json
 from typing import Any
 
 import psycopg
+import pytest
 
-from localmail.search.arms import _message_where, message_text_match_sql
+from localmail.config import SearchConfig
+from localmail.search.arm_attachment_text import attachment_chunks_arm_sql
+from localmail.search.arms import (
+    _message_where, arm_bm25_messages, message_text_match_sql,
+)
 from localmail.search.attachment_text_match import (
-    carries_document_sql, matching_documents_sql,
+    carries_document_sql, matching_documents_sql, message_exclusion_sql,
 )
 from localmail.search.date_keyset import compose_date_keyset_sql
 from localmail.search.query import parse_query
@@ -100,3 +105,78 @@ def test_the_chunk_match_can_use_the_fts_index(db_conn) -> None:
         cur.execute("EXPLAIN (FORMAT TEXT) " + documents[0], documents[1])
         text = "\n".join(r[0] for r in cur.fetchall())
     assert "attachment_chunks_fts_idx" in text
+
+
+def test_the_exclusion_asks_the_index_a_positive_question(db_conn) -> None:
+    """``-qantas`` excludes the documents holding ``qantas``. Asked as
+    ``fts @@ !!(!qantas)`` the index cannot help and every chunk is read:
+    105 ms on the DGX archive against 5 ms for ``fts @@ qantas``."""
+    seed_issue_archive(db_conn)
+    exclusion = message_exclusion_sql(parse_query("invoice -zanzibar -\"a b\""))
+    assert exclusion is not None
+    with db_conn.cursor() as cur:
+        cur.execute("SET LOCAL enable_seqscan = off")
+        cur.execute("EXPLAIN (FORMAT TEXT) SELECT m.id FROM messages m WHERE "
+                    + exclusion[0], exclusion[1])
+        lines = [r[0] for r in cur.fetchall()]
+    conditions = [line for line in lines
+                  if "Index Cond" in line and "fts @@" in line]
+    assert conditions and all("!" not in c for c in conditions), lines
+
+
+# --- the documents drive the join to their messages ----------------------
+
+def _join_filters(node: dict) -> list[str]:
+    found = [node["Join Filter"]] if "Join Filter" in node else []
+    for child in node.get("Plans", []):
+        found += _join_filters(child)
+    return found
+
+
+def _recorded_arm1_sql(conn, monkeypatch, query: str) -> tuple[str, list[Any]]:
+    seen: list[tuple[str, list[Any]]] = []
+    original = psycopg.Cursor.execute
+
+    def recording(self, sql, params=None, **kwargs):
+        seen.append((sql, params))
+        return original(self, sql, params, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", recording)
+    arm_bm25_messages(conn, parse_query(query), SearchConfig(), 50)
+    monkeypatch.undo()
+    return seen[-1]
+
+
+def _statements(conn, monkeypatch) -> dict[str, tuple[str, list[Any]]]:
+    parsed = parse_query("blackbutt -zzz")
+    match = message_text_match_sql(parsed)
+    where_extra, where_params = _message_where(parsed)
+    return {
+        "walk": _walk(match[0], match[1], where_extra, where_params),
+        "arm 1": _recorded_arm1_sql(conn, monkeypatch, "blackbutt -zzz"),
+        "arm 5": attachment_chunks_arm_sql(parsed, SearchConfig(), 50),
+    }
+
+
+@pytest.mark.parametrize("name", ["walk", "arm 1", "arm 5"])
+def test_a_document_is_never_matched_to_messages_by_a_join_filter(
+    db_conn, monkeypatch, name: str,
+) -> None:
+    """Which message carries a document is a containment test on
+    ``messages.attachments``. As a join condition the planner may put
+    ``messages`` on the outside and test every message against every
+    document: measured on the DGX archive, arm 1 for ``qantas`` (538
+    documents, estimated at 13) took 3.1 s that way and 35 ms with the
+    documents driving. So each consumer asks per document, in a ``LATERAL``
+    subquery the planner cannot reorder.
+
+    Bitmap scans are switched off to take away the only index path: a join
+    written as ``JOIN … ON`` then has to show its join filter, at any
+    scale, where the lateral form still tests inside its own scan.
+    """
+    seed_issue_archive(db_conn)
+    sql, params = _statements(db_conn, monkeypatch)[name]
+    with db_conn.cursor() as cur:
+        cur.execute("SET LOCAL enable_bitmapscan = off")
+    filters = _join_filters(_plan(db_conn, sql, params))
+    assert [f for f in filters if "@>" in f] == []

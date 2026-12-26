@@ -44,6 +44,9 @@ from localmail.search.pool_entry import PoolEntry
 from localmail.search.query import ParsedQuery, parse_query
 from localmail.search.relevance_order import date_key, finite_scores, relevance_key
 from localmail.search.reranker import Reranker
+from localmail.search.retrieval_plan import (
+    PREPARE_RETRIEVAL, apply_retrieval_settings,
+)
 from localmail.search.snippet_width import snippet_width_error
 from localmail.search.rewrite_status import (
     APPLIED,
@@ -861,10 +864,9 @@ class Searcher:
         """
         # Lazy, like the arms: both modules import this one.
         from localmail.search import attachment_hits
-        from localmail.search.arms import (
-            PREPARE_RETRIEVAL, _message_where, message_text_match_sql,
-        )
+        from localmail.search.arms import _message_where, message_text_match_sql
 
+        apply_retrieval_settings(conn)
         where_extra, where_params = _message_where(parsed)
         match_params: list[Any] = []
         # One call decides both which branch runs and what the cursor
@@ -974,6 +976,7 @@ class Searcher:
         from localmail.search.arm_attachment_text import (
             arm_bm25_attachment_chunks,
         )
+        apply_retrieval_settings(conn)
         a1 = arm_bm25_messages(conn, parsed, self._cfg, limit=candidates_per_arm)
         a2 = arm_bm25_chunks(conn, parsed, self._cfg, limit=candidates_per_arm)
         # Never empty here: a query with no positive term (`-acme`) is not

@@ -23,23 +23,18 @@ from localmail.search.attachment_names import (
 )
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
 from localmail.search.attachment_text_match import (
-    carries_document_sql, message_exclusion_sql, message_match_sql,
+    carries_document_sql, carrying_messages_sql, message_exclusion_sql,
+    message_match_sql,
     ranked_documents_sql,
 )
 from localmail.search.query import ParsedQuery, SearchFilters
+from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 from localmail.search.searcher import ArmHit
 
 #: pgvector's own ceiling on ``hnsw.ef_search``; a larger ``SET`` raises.
 #: Deep paging doubles the arms' limit up to ``candidates_per_arm_max``, and
 #: arm 4 multiplies it again, so the wish can pass this (#426 review).
 HNSW_EF_SEARCH_MAX = 1000
-
-#: Retrieval statements are planned for the words they carry, never prepared.
-#: psycopg prepares a statement after its fifth run on a connection, and
-#: Postgres then moves it to a generic plan, which cannot know how common a
-#: word is. Measured on the DGX archive (#475): the date walk for a two-word
-#: query took 150 ms for ten runs and 7 s from the eleventh.
-PREPARE_RETRIEVAL = False
 
 
 def _ef_search(cfg: SearchConfig, wanted: int) -> int:
@@ -263,9 +258,8 @@ def arm_bm25_messages(
             SELECT id, score, chunk_id, FALSE AS in_message FROM (
                 SELECT DISTINCT ON (m.id) m.id, d.score, d.chunk_id
                 FROM ({documents[0]}) d
-                JOIN messages m ON {carries_document_sql("m", "d.sha256")}
-                WHERE TRUE
-                {where_extra}
+                {carrying_messages_sql("d.sha256", alias="m", columns="m.id",
+                                       where_extra=where_extra)}
                 ORDER BY m.id, d.score DESC, d.chunk_id
             ) best_document""")
         params.extend([*documents[1], *where_params])

@@ -24,10 +24,11 @@ from dataclasses import dataclass
 
 import psycopg
 
-from localmail.search.arms import PREPARE_RETRIEVAL, build_lexical_tsquery
+from localmail.search.arms import build_lexical_tsquery
 from localmail.search.attachment_names import names_match_sql
 from localmail.search.attachment_text_match import ranked_documents_sql
 from localmail.search.query import ParsedQuery
+from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 
 #: A stored hash this module will look up: 64 lowercase hex characters, as
 #: sync writes them. The column has no CHECK, so anything else is skipped

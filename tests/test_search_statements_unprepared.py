@@ -71,3 +71,32 @@ def test_the_connection_does_prepare_other_statements(
         with pool.connection() as conn:
             conn.execute("SELECT count(*) FROM messages WHERE id > %s", [0])
     assert any("count(*) FROM messages" in s for s in _prepared(pool))
+
+
+# --- no JIT for a retrieval transaction ----------------------------------
+
+@pytest.mark.parametrize("sort", ["date", "rank"])
+def test_retrieval_runs_with_jit_off(
+    one_connection_searcher, monkeypatch, sort: str,
+) -> None:
+    """The planner's row estimates for "which messages carry this
+    document" are far too high (403 a document, where 1.4 is real), which
+    pushes a 20 ms statement's estimated cost past ``jit_above_cost``.
+    Measured on the DGX archive: 158 ms of JIT compilation ahead of 22 ms
+    of work, on every date-sorted search for a common word."""
+    import psycopg
+    searcher, _ = one_connection_searcher
+    seen: list[str] = []
+    original = psycopg.Cursor.execute
+
+    def recording(self, sql, params=None, **kwargs):
+        seen.append(str(sql))
+        return original(self, sql, params, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", recording)
+    searcher.search(ISSUE_WORD, allowed_account_ids=None, sort=sort,
+                    use_cache=False)
+    monkeypatch.undo()
+    first_retrieval = next(
+        i for i, s in enumerate(seen) if "tsquery" in s or "<=>" in s)
+    assert "SET LOCAL jit = off" in seen[:first_retrieval]

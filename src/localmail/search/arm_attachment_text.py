@@ -35,11 +35,10 @@ from typing import Any
 import psycopg
 
 from localmail.config import SearchConfig
-from localmail.search.arms import (
-    PREPARE_RETRIEVAL, _message_where, build_lexical_tsquery,
-)
-from localmail.search.attachment_text_match import carries_document_sql
+from localmail.search.arms import _message_where, build_lexical_tsquery
+from localmail.search.attachment_text_match import carrying_messages_sql
 from localmail.search.query import ParsedQuery
+from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 from localmail.search.searcher import ArmHit
 
 
@@ -70,9 +69,9 @@ def attachment_chunks_arm_sql(
                        ORDER BY m.date_sent DESC NULLS LAST, m.id DESC
                    ) AS rn
             FROM (SELECT DISTINCT sha256 FROM matched) d
-            JOIN messages m ON {carries_document_sql("m", "d.sha256")}
-            WHERE TRUE
-              {where_extra}
+            {carrying_messages_sql("d.sha256", alias="m",
+                                   columns="m.id, m.date_sent",
+                                   where_extra=where_extra)}
         ),
         best AS (
             SELECT DISTINCT ON (ca.message_id)

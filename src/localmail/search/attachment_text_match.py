@@ -94,51 +94,85 @@ def _any_of(terms: Sequence[_Term]) -> Sql:
     return f"({sql})", [t.text for t in terms]
 
 
-def _group_having(group: _Group) -> Sql:
-    """The ``HAVING`` condition for one alternative, over a document's
-    chunks.
+_CHUNKS = "attachment_chunks c"
+
+
+def _among_sql(among: Sequence[bytes] | None) -> Sql:
+    """``AND`` this onto a chunk scan to read only those documents."""
+    if among is None:
+        return "", []
+    return " AND c.sha256 = ANY(%s)", [list(among)]
+
+
+def _term_documents(term: _Term, among: Sequence[bytes] | None) -> Sql:
+    """The documents with a chunk holding ``term``: one index scan.
 
     A term whose tsquery is empty (``²``, ``½``: a "word" to Python with no
     lexeme to Postgres) is ignored, as Postgres ignores it inside a whole
-    query; hence ``numnode(…) = 0 OR``. That alone would let a group of
-    nothing but such terms match every document in the scan, so the group
-    also needs a chunk holding at least one of its required terms.
+    query. Here that means "every document", the neutral element of the
+    ``INTERSECT`` this feeds; the second branch supplies it, and costs
+    nothing for an ordinary term (its condition is constant for the
+    statement, so the scan under it never starts).
     """
-    any_sql, params = _any_of(group.required)
-    parts = [f"bool_or(c.fts @@ {any_sql})"]
-    if len(group.required) > 1:
+    among_sql, among_params = _among_sql(among)
+    q = term.tsquery_sql
+    sql = (
+        f"SELECT c.sha256 FROM {_CHUNKS} WHERE c.fts @@ {q}{among_sql}"
+        f" UNION ALL SELECT c.sha256 FROM {_CHUNKS}"
+        f" WHERE numnode({q}) = 0{among_sql}"
+    )
+    return sql, [term.text, *among_params, term.text, *among_params]
+
+
+def _group_documents(group: _Group, among: Sequence[bytes] | None) -> Sql:
+    """The documents one alternative matches: every required term in some
+    chunk (``INTERSECT``), no excluded term in any (``EXCEPT``).
+
+    Each term is its own scan, so a rare word stays cheap beside a common
+    one: measured on the DGX archive, ``invoice total`` took 10 ms this way
+    and 116 ms as one scan of every chunk holding either word, aggregated
+    per document.
+    """
+    among_sql, among_params = _among_sql(among)
+    params: list[Any] = []
+    if len(group.required) == 1:
+        # One term: nothing to intersect, and an empty one matches nothing.
+        term = group.required[0]
+        sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
+               f" WHERE c.fts @@ {term.tsquery_sql}{among_sql}")
+        params += [term.text, *among_params]
+    else:
+        parts = []
         for term in group.required:
-            parts.append(f"(numnode({term.tsquery_sql}) = 0"
-                         f" OR bool_or(c.fts @@ {term.tsquery_sql}))")
-            params.extend([term.text, term.text])
+            term_sql, term_params = _term_documents(term, among)
+            parts.append(f"({term_sql})")
+            params += term_params
+        # Terms that are all empty would intersect to "every document".
+        some_lexeme = " OR ".join(
+            f"numnode({t.tsquery_sql}) > 0" for t in group.required)
+        sql = (f"SELECT g.sha256 FROM ({' INTERSECT '.join(parts)}) g"
+               f" WHERE {some_lexeme}")
+        params += [t.text for t in group.required]
     for term in group.excluded:
-        parts.append(f"NOT bool_or(c.fts @@ {term.tsquery_sql})")
-        params.append(term.text)
-    return "(" + " AND ".join(parts) + ")", params
+        sql = (f"({sql}) EXCEPT (SELECT c.sha256 FROM {_CHUNKS}"
+               f" WHERE c.fts @@ {term.tsquery_sql}{among_sql})")
+        params += [term.text, *among_params]
+    return sql, params
 
 
 def _documents_sql(
-    groups: Sequence[_Group], *, select: Sql, among: Sequence[bytes] | None,
+    groups: Sequence[_Group], *, among: Sequence[bytes] | None,
 ) -> Sql:
-    """``SELECT <select> FROM attachment_chunks c …`` for the documents
-    ``groups`` match. The scan reads only chunks holding some term of some
-    group (the excluded ones too: ``NOT bool_or`` must see them)."""
-    every_term = [t for g in groups for t in (*g.required, *g.excluded)]
-    scan_sql, scan_params = _any_of(every_term)
-    having = [_group_having(g) for g in groups]
-    among_sql = "" if among is None else " AND c.sha256 = ANY(%s)"
-    sql = (
-        f"SELECT {select[0]} FROM attachment_chunks c"
-        f" WHERE c.fts @@ {scan_sql}{among_sql}"
-        " GROUP BY c.sha256"
-        " HAVING " + " OR ".join(h[0] for h in having)
-    )
-    params = [*select[1], *scan_params]
-    if among is not None:
-        params.append(list(among))
-    for _, having_params in having:
-        params.extend(having_params)
-    return sql, params
+    """``SELECT sha256 …``: each document some alternative matches, once."""
+    parts: list[str] = []
+    params: list[Any] = []
+    for group in groups:
+        group_sql, group_params = _group_documents(group, among)
+        parts.append(f"({group_sql})")
+        params += group_params
+    if len(parts) == 1:
+        return f"SELECT d.sha256 FROM {parts[0]} d", params
+    return f"SELECT d.sha256 FROM ({' UNION '.join(parts)}) d", params
 
 
 def carries_document_sql(message_alias: str, sha256_expr: str) -> str:
@@ -152,7 +186,7 @@ def carries_document_sql(message_alias: str, sha256_expr: str) -> str:
 
 
 def matching_documents_sql(parsed: ParsedQuery) -> Sql | None:
-    """``SELECT c.sha256 …``: the documents ``parsed`` matches by keyword.
+    """``SELECT d.sha256 …``: the documents ``parsed`` matches by keyword.
 
     ``None`` when the query has nothing a document could be required to
     hold (blank, punctuation, or only ``-word`` terms): composing a
@@ -161,20 +195,21 @@ def matching_documents_sql(parsed: ParsedQuery) -> Sql | None:
     groups = _groups(parsed)
     if not groups:
         return None
-    return _documents_sql(groups, select=("c.sha256", []), among=None)
+    return _documents_sql(groups, among=None)
 
 
 def ranked_documents_sql(
     parsed: ParsedQuery, *, weight: float, among: Sequence[bytes] | None,
 ) -> Sql | None:
     """The matching documents with a score and their best chunk:
-    ``SELECT c.sha256, score, chunk_id …``.
+    ``SELECT sha256, score, chunk_id …``.
 
     ``score`` is the best chunk's ``ts_rank_cd`` against the OR of every
     required term, with every label weighted ``weight`` (chunk lexemes are
     unlabelled, so this is how a caller puts them on the body's scale).
     ``chunk_id`` is that chunk, ties to the lowest id; it holds a required
-    term, so it is the one to show.
+    term, so it is the one to show. Only chunks of matching documents are
+    ranked, and each once.
 
     ``among`` restricts the match to those documents (``None``: all of
     them). Keyword-only with no default, so "every document" is written at
@@ -183,25 +218,50 @@ def ranked_documents_sql(
     groups = _groups(parsed)
     if not groups:
         return None
-    rank_sql, rank_params = _any_of([t for g in groups for t in g.required])
-    rank = f"ts_rank_cd(%s::float4[], c.fts, {rank_sql})"
-    weights = [weight] * _TS_WEIGHT_LABELS
-    select = (
-        f"c.sha256, max({rank}) AS score,"
-        f" (array_agg(c.id ORDER BY {rank} DESC, c.id))[1] AS chunk_id",
-        [weights, *rank_params, weights, *rank_params],
+    documents_sql, documents_params = _documents_sql(groups, among=among)
+    any_sql, any_params = _any_of([t for g in groups for t in g.required])
+    sql = (
+        "SELECT DISTINCT ON (r.sha256) r.sha256, r.score, r.chunk_id FROM ("
+        "SELECT c.sha256, c.id AS chunk_id,"
+        f" ts_rank_cd(%s::float4[], c.fts, {any_sql}) AS score"
+        f" FROM {_CHUNKS}"
+        f" WHERE c.sha256 = ANY(ARRAY({documents_sql}))"
+        f" AND c.fts @@ {any_sql}"
+        ") r ORDER BY r.sha256, r.score DESC, r.chunk_id"
     )
-    return _documents_sql(groups, select=select, among=among)
+    weights = [weight] * _TS_WEIGHT_LABELS
+    return sql, [weights, *any_params, *documents_params, *any_params]
 
 
 #: ``ts_rank_cd`` takes one weight per label: D, C, B, A.
 _TS_WEIGHT_LABELS = 4
 
 
+def carrying_messages_sql(
+    sha256_expr: str, *, alias: str, columns: str, where_extra: str = "",
+) -> str:
+    """A ``FROM`` item: the messages carrying the document ``sha256_expr``,
+    as ``alias``, with ``columns`` of them (``where_extra``: more conditions
+    on ``alias``, beginning with ``AND``).
+
+    ``LATERAL … OFFSET 0`` and not ``JOIN messages ON``: the planner cannot
+    reorder it, so the documents always drive and each asks the index for
+    its messages. As a plain join it may put ``messages`` outside and test
+    every message against every document; measured on the DGX archive, arm
+    1 for ``qantas`` (538 documents, estimated at 13) took 3.1 s that way
+    and 35 ms this way.
+    """
+    return (
+        f"CROSS JOIN LATERAL (SELECT {columns} FROM messages {alias}"
+        f" WHERE {carries_document_sql(alias, sha256_expr)} {where_extra}"
+        f" OFFSET 0) {alias}"
+    )
+
+
 def _carrying_messages_array(documents_sql: str) -> str:
     return (
-        "ARRAY(SELECT m2.id FROM (" + documents_sql + ") d"
-        " JOIN messages m2 ON " + carries_document_sql("m2", "d.sha256") + ")"
+        "ARRAY(SELECT m2.id FROM (" + documents_sql + ") d "
+        + carrying_messages_sql("d.sha256", alias="m2", columns="m2.id") + ")"
     )
 
 
@@ -222,15 +282,19 @@ def message_exclusion_sql(parsed: ParsedQuery) -> Sql | None:
     """A predicate on ``m``: no attachment of the message holds an excluded
     term. ``None`` when the query excludes nothing.
 
-    Reuses ``parsed.excluded_text`` (which already leaves out an exclusion
-    beside an ``OR``): ``!!`` turns its ``!a & !b`` into "a or b", so one
-    index scan finds every chunk holding an excluded term.
+    Reads ``parsed.excluded_text`` (which already leaves out an exclusion
+    beside an ``OR``) term by term, and asks for the chunks holding any of
+    them. Negating the whole exclusion instead (``!!(!a & !b)``) means the
+    same and keeps the index out of it: 105 ms against 5 ms for one common
+    word on the DGX archive.
     """
-    excluded = parsed.excluded_text
-    if not excluded:
+    terms = [_Term(t, _TYPED_TERM_SQL)
+             for group in term_groups(parsed.excluded_text)
+             for t in group.excluded]
+    if not terms:
         return None
+    any_sql, params = _any_of(terms)
     documents = (
-        "SELECT DISTINCT c.sha256 FROM attachment_chunks c"
-        f" WHERE c.fts @@ !!{_TYPED_TERM_SQL}"
+        f"SELECT DISTINCT c.sha256 FROM {_CHUNKS} WHERE c.fts @@ {any_sql}"
     )
-    return f"m.id <> ALL({_carrying_messages_array(documents)})", [excluded]
+    return f"m.id <> ALL({_carrying_messages_array(documents)})", params

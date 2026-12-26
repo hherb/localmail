@@ -22,6 +22,7 @@ from localmail.search.attachment_names import (
     NAME_CONTAINS_SQL, NAMES_TSV_SQL, names_match_sql,
 )
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
+from localmail.search.attachment_text_match import carries_document_sql
 from localmail.search.query import ParsedQuery, SearchFilters
 from localmail.search.searcher import ArmHit
 
@@ -361,9 +362,7 @@ def arm_vector_attachment_chunks(
                )                                                AS rn
         FROM ranked_chunks rc
         JOIN messages m
-          ON m.attachments @> jsonb_build_array(
-                 jsonb_build_object('sha256', encode(rc.chunk_sha256, 'hex'))
-             )
+          ON {carries_document_sql("m", "rc.chunk_sha256")}
         WHERE TRUE
           {filter_sql}
     )

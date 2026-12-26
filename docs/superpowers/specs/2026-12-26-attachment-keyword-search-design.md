@@ -380,6 +380,37 @@ none visible in a test at fixture scale:
 And the exclusion through `!!` could not use the index: 105 ms for
 `-qantas`, 5 ms as a positive tsquery.
 
+**The review of #477 found a fifth**: one archive-wide scan per term cost
+the sum of the words' posting lists, so latency grew with the length of the
+query (411 ms for `what was the total of the qantas invoice in march`,
+547 ms for a fifteen-word request, neither matching more than two
+documents). The match is now a chain: the longest word is looked up
+archive-wide and each later word only among the documents still matching.
+Re-measured, same copy:
+
+| Query | date page | arm 1 | arm 5 |
+|---|---|---|---|
+| the ten-word question | 34 | 33 | 1.9 |
+| the fifteen-word request | 35 | 27 | 2.1 |
+| `qantas invoice` | 37 | 51 | 6.1 |
+| `invoice total` | 46 | 65 | 22 |
+| `the invoice` | 53 | 94 | 19 |
+| `invoice -the` | 280 | 407 | 176 |
+| fifty common words (`the of and in to …`) | 1,068 | 3,566 | 25 |
+
+Single words are unchanged. Two mid-frequency words got 20 ms slower
+(the second is now read from the first one's documents and not from the
+index), `the invoice` three times faster. The last two rows are the costs
+that remain: a common excluded word, and a query made only of common words
+that hundreds of documents all hold.
+
+**Migration `0040` at three times the size** (the table tripled to 100,008
+chunks; the vectors are copies, so the vector index is easier than a real
+one of that size): 28 s through the shipped file. It now sets
+`maintenance_work_mem` to 1 GB and builds serially; with the default 64 MB
+pgvector reports leaving memory at 28,367 vectors, and a parallel build
+with more memory fails in the DGX container (`/dev/shm` is 64 MB).
+
 ## Decided since the draft
 
 1. Words split between the body and an attachment, or between two

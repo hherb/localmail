@@ -4524,7 +4524,9 @@ for the full design.
   - **The date walk emits no snippet** (`_date_keyset_search`), so
     `snippet_chars` sizes nothing there. Giving it snippets is out of scope.
     The caller can still tell: `sort_applied == "date"` ⟺ the date walk ran
-    ⟺ `snippet` is `""`, on every path.
+    ⟺ `snippet` is `""`, on every path. (**Corrected by #475**: a text
+    walk's hit found only through an attachment now carries a snippet,
+    sized by `snippet_chars`; every other date-walk hit still has none.)
   - **HTTP only — the MCP `search` tool takes neither.** `api_minor` is a
     server-wide advertisement, so an agent reading `3` and naming `fields`
     over `/mcp` has it **silently dropped**: FastMCP's `ArgModelBase` sets no
@@ -6691,26 +6693,36 @@ for the full design.
     stay the stored unit and the match is combined per document at query
     time, with no size limit. The `ADD COLUMN` rewrites the table and
     rebuilds its HNSW index under `ACCESS EXCLUSIVE`: **stop the daemon
-    before `init-db`** (7 s on the DGX copy).
+    before `init-db`** (7 s on the DGX copy, 28 s with the table tripled).
+    It sets `maintenance_work_mem` to 1 GB and builds serially: at the
+    default 64 MB pgvector falls back to a slow on-disk build, and a
+    parallel build asks for that memory as a shared segment, which the
+    DGX container's 64 MB `/dev/shm` refuses.
   - **The rule is the pure
     [src/localmail/search/attachment_text_match.py](src/localmail/search/attachment_text_match.py)**,
     composed by the date walk, the `-word` exclusion, arm 1 and the walk's
     snippet lookup. `query.term_groups` gives the free text's AND / OR / NOT
     structure the way Postgres reads it; Postgres still parses each term
     (`websearch_to_tsquery` per typed term, `plainto_tsquery` per `--smart`
-    synonym). Bound to Postgres by a differential test over generated
-    queries (`tests/test_attachment_text_match.py`).
+    synonym). Bound to Postgres by a differential test over a table of
+    query shapes (`tests/test_attachment_text_match.py`).
     - **Per document, by operator ruling.** The required words must all be
       in one document (anywhere in it), or all in the message, or all in the
       file names. Split between the body and an attachment, or between two
       attachments, they match lexically nothing.
-    - **One index scan per term**: `INTERSECT` for required terms, `EXCEPT`
-      for excluded ones, `UNION` for alternatives. The first cut was one
-      scan of every chunk holding any term with `GROUP BY … HAVING
-      bool_or(…)`, which re-read each chunk per term: arm 1 took 226 ms for
-      `invoice total` on the DGX copy, 46 ms now. A term with no lexeme
-      (`²`) is ignored, as Postgres ignores it: its branch yields every
-      document, and a group of nothing but such terms yields none.
+    - **A chain of lookups, longest word first** (`_group_documents`): the
+      first term is looked up archive-wide and each later one only among
+      the documents holding every term before it; an excluded term is a
+      `NOT EXISTS` on what is left; alternatives are `UNION`-ed. Two
+      earlier shapes were measured and dropped. One scan of every chunk
+      holding any term with `GROUP BY … HAVING bool_or(…)` re-read each
+      chunk per term (arm 1: 226 ms for `invoice total` on the DGX copy).
+      One archive-wide scan per term, intersected, cost the sum of the
+      posting lists (review of #477: 411 ms for a ten-word question, 34 ms
+      now). Longest first because short words are the common ones and
+      nothing here knows a word's frequency. A term with no lexeme (`²`)
+      is ignored, as Postgres ignores it, and a group of nothing but such
+      terms matches no document.
     - **Messages are matched as `m.id = ANY(ARRAY(SELECT …))`**, never
       `EXISTS` or `IN`: the array is computed once, so the planner can still
       take the primary key for a rare word and the date index for a common
@@ -6738,8 +6750,9 @@ for the full design.
     Words in different chunks of one document get arm 1's vote only.
   - **A date-sorted hit found only through an attachment carries a
     snippet** (`search/attachment_hits.py`): `snippet_source` is
-    `attachment` and `attachment_filename` names the file. Two statements
-    per page, and none for a page with no such hit. A hit whose subject,
+    `attachment` and `attachment_filename` names the file. One statement
+    per text-walk page finds the candidates, and a second runs only when
+    there is one. A hit whose subject,
     body or file names matched still has no snippet there.
   - **No chunking limit.** `search.extractor_max_extracted_chars` defaults
     to unset; a document used to be cut at 1,000,000 characters. `0040`
@@ -6767,8 +6780,10 @@ for the full design.
   - **Measured on a copy of the DGX archive** (40k messages, 33k chunks),
     medians, against `main`: date page 38 ms for `invoice` (11), 17–28 ms
     for two common words (3), 141 ms for `the invoice` (12); arm 1 50 ms
-    (25), 34–46 ms (6–7), 186 ms (26); arm 5 1–24 ms. A word in most
-    documents (`the`) costs 174 ms on the date page and 441 ms in arm 1.
+    (25), 34–46 ms (6–7), 186 ms (26); arm 5 1–24 ms (before the review
+    round's chain; the spec has both tables). A word in most documents
+    (`the`) costs 174 ms on the date page and 441 ms in arm 1, and fifty
+    such words in one query 1 s and 3.6 s.
     **Not measured:** the Mac (about three times the archive), and a whole
     ranked search (the copy held no message chunks).
   - **The eval gained Gate C** (`run_attachment_eval.py`): a code that

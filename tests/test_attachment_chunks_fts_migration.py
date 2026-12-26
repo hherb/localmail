@@ -45,6 +45,11 @@ def _statements() -> list[str]:
     return _split_statements(_MIGRATION.read_text())
 
 
+def _delete_statement() -> str:
+    (delete,) = [s for s in _statements() if "DELETE FROM" in s]
+    return delete
+
+
 def test_chunks_carry_a_generated_tsvector_with_a_gin_index(db_conn) -> None:
     with db_conn.cursor() as cur:
         cur.execute(
@@ -80,10 +85,21 @@ def test_the_migration_reopens_cut_documents_before_it_rewrites_the_table() -> N
              if line.strip() and not line.lstrip().startswith("--")).split()[0]
         for s in statements
     ]
-    assert kinds == ["DELETE", "ALTER", "CREATE"]
+    # The settings and the lock come first (review of #477): the rewrite
+    # rebuilds the HNSW index, which needs more than the default 64 MB to
+    # stay in memory and must not build in parallel (a parallel build's
+    # shared memory is sized by maintenance_work_mem; a container's
+    # /dev/shm is 64 MB, measured as an error on the DGX); and taking the
+    # table lock before the DELETE's row locks removes a lock upgrade that
+    # can deadlock against a running worker.
+    assert kinds == ["SET", "SET", "LOCK", "DELETE", "ALTER", "CREATE"]
+    sql = _MIGRATION.read_text()
+    assert "SET LOCAL maintenance_work_mem" in sql
+    assert "SET LOCAL max_parallel_maintenance_workers = 0" in sql
+    assert "LOCK TABLE attachment_chunks IN ACCESS EXCLUSIVE MODE" in sql
     # The DELETE names the chunker's own marker, by its exact length.
     assert f"right(text, {len(TRUNCATION_MARKER)}) = '{TRUNCATION_MARKER}'" \
-        in statements[0]
+        in _delete_statement()
 
 
 def test_only_a_cut_document_loses_its_chunks_and_the_worker_rebuilds_them(
@@ -102,7 +118,7 @@ def test_only_a_cut_document_loses_its_chunks_and_the_worker_rebuilds_them(
     db_conn.commit()
 
     with db_conn.cursor() as cur:
-        cur.execute(_statements()[0])
+        cur.execute(_delete_statement())
         cur.execute("SELECT sha256, count(*) FROM attachment_chunks GROUP BY 1")
         assert dict(cur.fetchall()) == {whole: 1}
     db_conn.commit()

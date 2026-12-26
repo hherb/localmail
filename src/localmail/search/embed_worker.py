@@ -192,6 +192,20 @@ def _chunk_messages_lazily(conn: psycopg.Connection, cfg: SearchConfig, batch: i
     return len(rows)
 
 
+#: Extracted text that has no chunks yet: what the lazy chunker claims and
+#: what ``search-status`` counts as ``attachment_texts_unchunked``. One
+#: fragment for both, so the report cannot name work the worker would not
+#: take (the #251 / #277 drift). The ``''`` sentinels have nothing to chunk.
+#: A text with no chunks joins to exactly one row, so ``count(*)`` over this
+#: counts documents.
+UNCHUNKED_TEXT_FROM_SQL = """
+            FROM attachment_text t
+            LEFT JOIN attachment_chunks c USING (sha256)
+            WHERE t.extracted_text <> ''
+              AND c.sha256 IS NULL
+"""
+
+
 def _chunk_attachments_lazily(conn: psycopg.Connection, cfg: SearchConfig, batch: int) -> int:
     """Chunk attachment_text rows that don't yet have attachment_chunks rows.
 
@@ -227,12 +241,9 @@ def _chunk_attachments_lazily(conn: psycopg.Connection, cfg: SearchConfig, batch
     """
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT t.sha256, t.extracted_text
-            FROM attachment_text t
-            LEFT JOIN attachment_chunks c USING (sha256)
-            WHERE t.extracted_text <> ''
-              AND c.sha256 IS NULL
+            {UNCHUNKED_TEXT_FROM_SQL}
             ORDER BY t.sha256
             LIMIT %s
             FOR UPDATE OF t SKIP LOCKED

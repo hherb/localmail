@@ -149,6 +149,13 @@ def _header_text(msg: MessageRow, body_for_intro: str) -> str:
     return " | ".join(parts)
 
 
+#: What the last chunk of a document cut at
+#: ``extractor_max_extracted_chars`` ends in. Migration 0040 finds the
+#: documents the old default cut by this text (pinned by a test), so it is
+#: named once.
+TRUNCATION_MARKER = "[truncated]"
+
+
 def chunk_attachment_text(
     sha256: bytes,
     text: str,
@@ -173,10 +180,10 @@ def chunk_attachment_text(
     Behavior:
         - Normalises whitespace before chunking (collapses tabs, runs
           of spaces, and runs of 3+ newlines).
-        - If the input exceeds cfg.extractor_max_extracted_chars, the
-          tail is truncated and the last chunk gets a '[truncated]'
-          marker appended (Rule 6 — truncation is user-approved via
-          SearchConfig).
+        - If cfg.extractor_max_extracted_chars is set and the input
+          exceeds it, the tail is cut and the last chunk ends in
+          TRUNCATION_MARKER. Unset (the default since #475) the whole
+          text is chunked.
         - Splits via the existing token-budget chunker using
           cfg.chunk_size_tokens and cfg.chunk_overlap_tokens.
     """
@@ -184,8 +191,9 @@ def chunk_attachment_text(
     if not text:
         return []
 
-    if len(text) > cfg.extractor_max_extracted_chars:
-        text = text[: cfg.extractor_max_extracted_chars] + "\n[truncated]"
+    limit = cfg.extractor_max_extracted_chars
+    if limit is not None and len(text) > limit:
+        text = text[:limit] + "\n" + TRUNCATION_MARKER
 
     pieces = split_by_tokens(
         text,

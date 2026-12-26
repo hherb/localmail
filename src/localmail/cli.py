@@ -1351,6 +1351,11 @@ def search_status(ctx, fmt):
     (`list-failed-extractions` shows only its poison-pill half — the transient
     half of #153 writes no `failed_extractions` row).
 
+    `attachment_texts_unchunked` is extracted text the embed worker has yet
+    to chunk. Normally 0 or a handful; after migration 0040 it also counts the
+    documents that migration re-opened, which no search finds until it is 0
+    again (`localmail embed-backfill` drains it).
+
     `blobs_claimable` stands outside that partition: it is every blob the
     extract worker will claim, allowlist and all, of which `blobs_pending` is
     the allowlisted subset. The gap between them is blobs the worker will pick
@@ -1359,7 +1364,7 @@ def search_status(ctx, fmt):
     through (#216).
     """
     from localmail.db import open_pool
-    from localmail.search import extract_queue, lang_detect
+    from localmail.search import embed_worker, extract_queue, lang_detect
     cfg = load_config(ctx.obj["config_path"])
     pool = open_pool(_dsn(ctx))
     try:
@@ -1391,6 +1396,14 @@ def search_status(ctx, fmt):
             row = cur.fetchone()
             assert row is not None
             attachment_chunks_embedded = row[0]
+            # The lazy chunker's own claim predicate (#475), so this is
+            # exactly the text it has yet to chunk.
+            cur.execute(
+                f"SELECT count(*) {embed_worker.UNCHUNKED_TEXT_FROM_SQL}"  # noqa: S608
+            )
+            row = cur.fetchone()
+            assert row is not None
+            attachment_texts_unchunked = row[0]
             cur.execute("SELECT count(*) FROM failed_extractions")
             row = cur.fetchone()
             assert row is not None
@@ -1444,6 +1457,7 @@ def search_status(ctx, fmt):
         **blob_counts,
         "attachment_chunks_total": attachment_chunks_total,
         "attachment_chunks_embedded": attachment_chunks_embedded,
+        "attachment_texts_unchunked": attachment_texts_unchunked,
         "failed_extractions": failed_extractions_count,
         "body_lang_populated": body_lang_populated,
         "body_lang_pending": body_lang_pending,

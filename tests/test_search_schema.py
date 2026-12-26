@@ -178,7 +178,8 @@ def test_attachment_text_and_chunks_tables_exist(db_conn) -> None:
         )
         names = [r[0] for r in cur.fetchall()]
     assert names == [
-        "id", "sha256", "chunk_idx", "text", "token_count", "embedding_v1", "embedded_at"
+        "id", "sha256", "chunk_idx", "text", "token_count", "embedding_v1", "embedded_at",
+        "fts",  # migration 0040 (#475)
     ]
 
     # Unique (sha256, chunk_idx)

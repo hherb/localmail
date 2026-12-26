@@ -627,6 +627,8 @@ class SearchConfig(BaseModel):
     # --- Phase 2: Arm 4 ---
     # arm4_fanout_cap limits how many blob rows Arm 4 fetches per query so that
     # a single message with many attachments cannot dominate the result pool.
+    # Arm 5, the lexical arm over attachment text (#475), caps the carriers
+    # of one document with the same number.
     arm4_fanout_cap: int = 10
     # arm4_chunk_prefetch_multiplier: how many times the per-message limit to
     # fetch from attachment_chunks before fan-out to messages. A multiplier > 1

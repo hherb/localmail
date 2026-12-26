@@ -24,6 +24,7 @@ from localmail.search.attachment_names import (
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
 from localmail.search.attachment_text_match import (
     carries_document_sql, message_exclusion_sql, message_match_sql,
+    ranked_documents_sql,
 )
 from localmail.search.query import ParsedQuery, SearchFilters
 from localmail.search.searcher import ArmHit
@@ -203,6 +204,16 @@ def arm_bm25_messages(
     two are ranked apart and summed, never concatenated: ``||`` re-checks
     the 1 MiB tsvector cap, so two halves that each fit could raise on
     every search matching that message.
+
+    And so does attachment *text* (#475), per document: a message carrying
+    a document that matches (``attachment_text_match``) is returned, and
+    the best such document's best chunk adds its ``ts_rank_cd`` at the
+    body's weight. This is the first of the two lexical votes an
+    attachment-only match gets; ``arm_bm25_attachment_chunks`` is the
+    second. The two halves are scored apart and summed per message, so
+    each keeps its index, and neither is cut before the sum: a per-half
+    limit would drop a message whose two halves together belong in the
+    top.
     """
     if not parsed.free_text.strip():
         return []
@@ -219,35 +230,75 @@ def arm_bm25_messages(
     # every row.
     max_w = max(raw)
     weights = [1.0] * len(raw) if max_w <= 0 else [w / max_w for w in raw]
+    body_weight = weights[_BODY_WEIGHT_INDEX]
     where_extra, where_params = _message_where(parsed)
     tsq_sql, tsq_params = build_lexical_tsquery(
         parsed.free_text, parsed.expansion_terms
     )
-    sql = f"""
-        WITH ranked AS (
+    # The message's own half: its text and its file names.
+    halves = [f"""
             SELECT m.id,
                    ts_rank_cd(%s::float4[], m.fts_v2, {tsq_sql})
                    + ts_rank_cd(%s::float4[], {NAMES_TSV_SQL}, {tsq_sql})
-                       AS score
+                       AS score,
+                   NULL::bigint AS chunk_id, TRUE AS in_message
             FROM messages m
             WHERE (m.fts_v2 @@ {tsq_sql} OR {names_match_sql(tsq_sql)})
-            {where_extra}
+            {where_extra}"""]
+    params: list[Any] = [weights, *tsq_params, weights, *tsq_params,
+                         *tsq_params, *tsq_params, *tsq_params,
+                         *where_params]
+    # The attachment half (#475): the best matching document each message
+    # carries, scored by its best chunk.
+    documents = ranked_documents_sql(parsed, weight=body_weight, among=None)
+    if documents is not None:
+        halves.append(f"""
+            SELECT id, score, chunk_id, FALSE AS in_message FROM (
+                SELECT DISTINCT ON (m.id) m.id, d.score, d.chunk_id
+                FROM ({documents[0]}) d
+                JOIN messages m ON {carries_document_sql("m", "d.sha256")}
+                WHERE TRUE
+                {where_extra}
+                ORDER BY m.id, d.score DESC, d.chunk_id
+            ) best_document""")
+        params.extend([*documents[1], *where_params])
+    sql = f"""
+        WITH hits AS ({" UNION ALL ".join(halves)}
+        ),
+        ranked AS (
+            SELECT id, sum(score) AS score,
+                   bool_or(in_message) AS in_message,
+                   max(chunk_id) AS chunk_id
+            FROM hits
+            GROUP BY id
             ORDER BY score DESC
             LIMIT %s
         )
-        SELECT id, score, ROW_NUMBER() OVER (ORDER BY score DESC) FROM ranked
+        SELECT id, score, in_message, chunk_id,
+               ROW_NUMBER() OVER (ORDER BY score DESC) FROM ranked
     """
-    params: list[Any] = [weights, *tsq_params, weights, *tsq_params,
-                         *tsq_params, *tsq_params, *tsq_params,
-                         *where_params, limit]
+    params.append(limit)
     with conn.cursor() as cur:
         cur.execute(sql, params)
         rows = cur.fetchall()
-    return [
-        ArmHit(message_id=mid, chunk_id=None, chunk_table="message",
-               arm_score=float(score), rank=int(rank))
-        for mid, score, rank in rows
-    ]
+    hits: list[ArmHit] = []
+    for mid, score, in_message, chunk_id, rank in rows:
+        # A message that matches in itself is a message hit, whatever its
+        # attachments add to the score. Only an attachment-only match
+        # reports its chunk, so its snippet shows why it is there.
+        attachment_only = not in_message and chunk_id is not None
+        hits.append(ArmHit(
+            message_id=mid,
+            chunk_id=chunk_id if attachment_only else None,
+            chunk_table="attachment_chunks" if attachment_only else "message",
+            arm_score=float(score), rank=int(rank),
+        ))
+    return hits
+
+
+#: Where the body's weight sits in arm 1's ``ts_rank_cd`` array, whose
+#: order is [D, C, B, A] = [to, body, from, subject].
+_BODY_WEIGHT_INDEX = 1
 
 
 def arm_bm25_chunks(

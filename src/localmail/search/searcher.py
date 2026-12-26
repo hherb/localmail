@@ -933,7 +933,7 @@ class Searcher:
         *,
         exclude: frozenset[int] = frozenset(),
     ) -> list[FusedHit]:
-        """Fuse the four arms and cut to ``rerank_pool_size``.
+        """Fuse the five arms and cut to ``rerank_pool_size``.
 
         ``exclude`` drops already-served messages *before* the cut, so a
         grown pool holds up to ``rerank_pool_size`` unseen rows rather than
@@ -944,6 +944,9 @@ class Searcher:
             arm_bm25_chunks, arm_bm25_messages, arm_vector_chunks,
             arm_vector_attachment_chunks,
         )
+        from localmail.search.arm_attachment_text import (
+            arm_bm25_attachment_chunks,
+        )
         a1 = arm_bm25_messages(conn, parsed, self._cfg, limit=candidates_per_arm)
         a2 = arm_bm25_chunks(conn, parsed, self._cfg, limit=candidates_per_arm)
         # Never empty here: a query with no positive term (`-acme`) is not
@@ -951,7 +954,10 @@ class Searcher:
         qvec = self._embeddings.embed_query(parsed.rewritten_text or parsed.semantic_text)
         a3 = arm_vector_chunks(conn, parsed, self._cfg, qvec, limit=candidates_per_arm)
         a4 = arm_vector_attachment_chunks(conn, parsed, self._cfg, qvec, limit=candidates_per_arm)
-        fused = rrf_fuse([a1, a2, a3, a4], k=self._cfg.rrf_k)
+        # The second lexical vote for attachment text; arm 1 casts the
+        # first (#475).
+        a5 = arm_bm25_attachment_chunks(conn, parsed, self._cfg, limit=candidates_per_arm)
+        fused = rrf_fuse([a1, a2, a3, a4, a5], k=self._cfg.rrf_k)
         if exclude:
             fused = [h for h in fused if h.message_id not in exclude]
         return self._cut_pool(conn, fused, rerank_pool_size)
@@ -972,7 +978,7 @@ class Searcher:
         a recency proxy and is not one, being assigned at sync time (an
         archive import gives 2005 mail today's ids).
 
-        One indexed lookup over at most ``4 * candidates_per_arm`` ids, and
+        One indexed lookup over at most ``5 * candidates_per_arm`` ids, and
         skipped entirely when the pool already fits.
 
         Takes a ``Sequence`` and returns a fresh list on **both** paths, so

@@ -14,7 +14,7 @@ from localmail.db import open_pool
 from localmail.search.embed_worker import run_embed_worker_once
 from localmail.search.searcher import Searcher
 from tests._attachment_text_corpus import (
-    ISSUE_WORD, FakeEmbeddings, seed_document, seed_issue_archive,
+    ISSUE_CODE, ISSUE_WORD, FakeEmbeddings, seed_document, seed_issue_archive,
     seed_message,
 )
 
@@ -130,3 +130,40 @@ def test_paging_an_attachment_match_serves_each_message_once(archive) -> None:
             break
     # Newest first.
     assert seen == [ids["shared3"], ids["shared2"], ids["shared1"]]
+
+
+# --- the ranked search ----------------------------------------------------
+
+def test_a_code_only_in_a_pdf_ranks_its_message_first(archive) -> None:
+    # The issue's second acceptance line.
+    searcher, ids = archive
+    out = _search(searcher, ids, ISSUE_CODE)
+    assert out["sort_applied"] == "rank"
+    top = out["results"][0]
+    assert int(top["message_id"]) == ids["code"]
+    assert top["matched_arms"] == ["attachment_chunks"]
+    assert ISSUE_CODE in top["snippet_html"]
+
+
+def test_a_ranked_attachment_hit_names_its_file(archive) -> None:
+    searcher, ids = archive
+    out = _search(searcher, ids, ISSUE_CODE,
+                  fields=["message_id", "attachment_filename"])
+    assert out["results"][0] == {"message_id": str(ids["code"]),
+                                 "attachment_filename": "booking.pdf"}
+
+
+def test_a_ranked_search_respects_the_acl_for_a_shared_document(
+    archive,
+) -> None:
+    searcher, ids = archive
+    found = _found(searcher, ids, "zanzibar", acl=[ids["acct_b"]])
+    assert found[0] == ids["shared3"]
+    assert ids["shared1"] not in found and ids["shared2"] not in found
+
+
+def test_a_ranked_search_drops_an_excluded_attachment_word(archive) -> None:
+    searcher, ids = archive
+    assert ids["invoice_secret"] in _found(searcher, ids, "invoice")
+    assert ids["invoice_secret"] not in _found(
+        searcher, ids, "invoice -kryptonite")

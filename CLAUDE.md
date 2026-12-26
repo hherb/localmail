@@ -893,7 +893,8 @@ src/localmail/
                     #   record_failed_message, retry_failed_messages, folders_to_sync
   worker.py         # WorkerContext shared by daemon threads
   idle.py           # run_inbox_idle_loop, _one_inbox_session, _idle_step
-  idle_wait.py      # wait_for_idle — an IDLE wait that hears a stop and
+  idle_wait.py      # bye_text / EarlyEndings (#480) + wait_for_idle — an IDLE
+                    #   wait that hears a stop and
                     #   reports a check that ended early (e.g. a closed connection)
   poller.py         # run_poll_loop, _one_poll_pass
   daemon.py         # Daemon class: signal handling, per-account thread spawn,
@@ -904,7 +905,7 @@ src/localmail/
   heartbeat.py      # daemon_heartbeats writes + clears (2B.2, Plane A)
   shutdown_budget.py # remaining_seconds/supervisor_kill_after (pure) +
                     #   wind_down_threads — the one shutdown budget (#221 A)
-                    #   + unfinished_names, for its warning
+                    #   + unfinished_names / thread_stack, for its warnings
   importer/         # archive imports (2A.5): sources.py (mbox/maildir readers),
                     #   paths.py ([imports].roots allowlist), job_state.py and
                     #   ownership.py (pure), runner.py (run_import)
@@ -1377,10 +1378,33 @@ flag-based denial — it survives provider locales (`[Gmail]/Bin` vs `Trash`).
     `_teardown_account` uses it too (it logged "stopped workers" whatever
     happened) and keeps the stuck threads in `_overrun_threads`, so the
     shutdown warning can name them later.
+  - **A folder sync hears a stop between batches (#479).** `sync_mailbox` takes
+    `should_stop`, asked before each 50-message batch, when everything done so
+    far is checkpointed; it used to run its whole pass. The parameter has **no
+    default**: a worker that forgot it would be deaf to a stop, silently. `None`
+    is for `sync_account` (the one-shot CLI, which Ctrl-C ends). A stop before
+    the first batch must leave `uidnext` alone, never take the empty-folder
+    branch, which records the server's UIDNEXT and would skip all of it. One
+    batch is still uninterruptible, so 50 large bodies on a slow link can
+    outlast the grace.
+  - **The warning is followed by one per thread with its stack**
+    (`shutdown_budget.thread_stack`), at both sites. It checks `is_alive()`
+    first because a finished thread keeps its ident and the system hands
+    idents out again.
+  - **A BYE during IDLE is raised with the server's text (#480)**
+    (`idle_wait.bye_text` → `ServerSaidBye`), before `DONE` is sent. It used to
+    be taken for new mail, and the log and `last_error_msg` then said `socket
+    error: EOF`. imapclient cuts the line into tokens, so the text is joined
+    again (quotes are lost). A BYE that arrives in the reply to `DONE` itself
+    still reads as an EOF.
+  - **Ten early endings in a row on one connection log one WARNING**
+    (`EarlyEndings`, `EARLY_ENDINGS_TO_REPORT`), once per run of them. Mail is
+    not missed meanwhile, each one syncs INBOX; it is the cost that was
+    invisible.
   - **Two DGX stops on 2026-12-26 overran 30 s, and why is not known.** The
-    old line named no thread. Candidates: an unanswered `DONE` (bounded now)
-    and `sync_mailbox`, which never reads the stop event (#479). The next such
-    line names the thread.
+    old line named no thread. Both candidates are bounded now: an unanswered
+    `DONE`, and a long INBOX sync. With #478 the first measured stop there took
+    1.0 s.
 
   **The pool's connections carry the fresh-connect bounds too (#414).**
   `Daemon._connect` applied `connect_timeout`, `tcp_user_timeout` and
@@ -7916,6 +7940,10 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
   is the check**; a non-empty result on a branch whose PR is already merged is
   exactly this bug. One PR per session removes the window entirely, which is why
   that is the convention rather than merely the advice.
+- **Never write "fixed" or "closed" right before an issue number you did not
+  fix.** GitHub reads `Filed, not fixed: #479, #480` in a commit message as a
+  closing keyword; merging #478 closed both, and they had to be reopened.
+  Write `#479 and #480 stay open`. After a merge, check `gh issue list`.
 - **No comments unless the WHY is non-obvious.** Don't restate the SQL or the
   Python.
 - **Don't write `.eml` fixtures to disk** — `tests/_eml.py` builds messages

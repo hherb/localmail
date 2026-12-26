@@ -1,31 +1,31 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-26 (session 106).** `main` is **`767496f`** (#477
-> merged: keyword search over attachment text, migration `0040`).
+> **Status as of 2026-12-26 (session 107).** `main` is **`b7a45df`** (#478
+> merged: the IDLE wait hears a stop).
 >
-> **One open PR: #478** on `fix/daemon-stop-latency`, based on `main` at
-> `767496f`: the IDLE wait hears a stop and no longer spins on a dropped
-> connection, INBOX mail announced at a bad moment is no longer missed, **and
-> this handoff**. Reviewed, and the findings fixed. No migration, no config
-> change.
+> **One open PR: #481** on `fix/479-480-sync-stop-bye`, based on `main` at
+> `b7a45df`: a stop ends a folder sync after the batch in flight (#479), and a
+> server's BYE reason is reported (#480), **and this handoff**. No migration,
+> no config change. Not reviewed yet.
 >
-> **The DGX runs `767496f`** with `0040` applied (deployed before this session
-> started; checked here). **The Mac does not**: it still needs #476 and #477
-> together, and it is not reachable from the DGX.
+> **The DGX runs `b7a45df`**, deployed this session. **The Mac does not**: it
+> still needs #476, #477 and #478 together, and it is not reachable from the
+> DGX.
 >
-> **Session 106 ran on the DGX**, in a worktree with its own venv.
+> **Session 107 ran on the DGX**, in a worktree with its own venv.
 >
-> **Open issues: 22** (#479 and #480 filed from #478's review). **Open Dependabot alerts: 4** (#71, #242, #243,
-> #245), each left open for a reason recorded in CLAUDE.md's December round.
+> **Open issues: 22**, 20 once this PR is merged. **Open Dependabot alerts: 4**
+> (#71, #242, #243, #245), each left open for a reason recorded in CLAUDE.md's
+> December round. #242 (vite, dev server only) is rated critical.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
 > hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing), and
-> `~/src/localmail-wt/daemon-stop` on the DGX (this session's; remove it once
-> #478 is merged: `git worktree remove ~/src/localmail-wt/daemon-stop`).
+> the Mac (carried; ask before removing), and `~/src/localmail-wt/sync-stop`
+> on the DGX (this session's; remove it once the PR is merged: `git worktree
+> remove ~/src/localmail-wt/sync-stop`).
 
 ## Project context (1-minute version)
 
@@ -40,65 +40,48 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### #477's deploy on the DGX, checked
+### #478's deploy on the DGX, checked
 
-- `0040` applied, both services on `767496f`, `api_minor` 7,
-  `attachment_texts_unchunked` 0, no pending chunks.
-- **Exact codes:** ten codes that occur in one attachment and in no message
-  were all found. The date page returned exactly the carrying messages. On the
-  ranked page a carrier was at place 1 (six times), 2 (three times) and 5
-  (once), so "its message comes first" does not always hold.
-- **A whole ranked search on the live archive** (not measured before): 268 to
-  370 ms; the date page 47 to 113 ms.
-- **New limit found:** a code joined to other text by `/`, `.`, `:` or `@` is
-  not found by keyword (71 of 849 sampled occurrences, 8%). See "What's next" 3.
+- Both services run `b7a45df`. The stop of the **old** code took 10.4 s. The
+  next stop, the first of the new code, took **1.0 s**, with no warning. That
+  was #478's acceptance test.
+- **Merging #478 had closed #479 and #480 by accident**: its commit message
+  said "Filed, not fixed: #479, #480", and GitHub reads "fixed: #479" as a
+  closing keyword. Both were reopened with a comment, then fixed below. The
+  rule is in CLAUDE.md's Conventions now.
 
-### PR #478 on `fix/daemon-stop-latency`
+### PR #481 on `fix/479-480-sync-stop-bye`
 
 | SHA | What |
 |---|---|
-| `88bfadc` | The IDLE wait hears a stop; a dropped connection is reopened instead of spinning; the shutdown warning names threads |
-| `f0eb6f7` | this handoff |
-| next | the review's fixes, and this handoff updated |
+| `322dfaa` | #479 and #480 |
+| next | this handoff |
 
-- **Stop latency:** a stop took 30 s minus the time already waited (27.4 s
-  for a stop 3 s into a wait), 0.4 s now. Every account respawn paid it too.
-- **The spin:** a server that closed the connection without a BYE made the
-  loop go round without a pause, writing a heartbeat each time, until the
-  next renewal (up to 10 min), logging nothing. Not known to have happened on
-  either host; it would show as a busy CPU and no log line.
-- **Fixed from the review** (all but the last predate the PR):
-  - INBOX is synced at every IDLE renewal. Mail announced in the reply to a
-    sync command was missed until the next notification.
-  - The reconnect backoff starts over after a session that held over 60 s.
-    From the seventh drop in a daemon's life every reconnect waited 60 s.
-  - On a stop the closing DONE and LOGOUT wait 5 s each, not 60 s.
-  - Tearing down one account warns about a stuck thread (it logged "stopped
-    workers"), and the later shutdown warning names it too.
-  - Wrong statements in the comments, README, manual and this file.
-- **Filed, not fixed:** #479 (`sync_mailbox` ignores a stop), #480 (the
-  server's BYE reason is discarded).
-- **Verification (DGX):** full suite `4960 passed, 2 skipped`; every mutation tried on the
-  new tests fails one. mypy: only the known `imap_client.py:40`. The first
-  commit was checked read-only against Gmail over TLS; the review's fixes were
-  not. Nothing run on the Mac.
-- **Not explained:** both DGX stops on 2026-12-26 went *past* 30 s. The IDLE
-  wait plus Gmail's 0.7 s logout can do that only in a narrow window. Poll
-  passes were ruled out (about 2.5 s every 5 min). An unanswered DONE (bounded
-  now) or a long INBOX sync (#479) could do it. The old warning named no thread.
+- **#479:** `sync_mailbox` asks `should_stop` before each 50-message batch and
+  leaves at the checkpoint. Both daemon workers pass their stop event; the
+  one-shot CLI passes `None`. The "still running" warning is followed by one
+  per thread with its stack.
+- **#480:** a BYE during IDLE raises with the server's text, so the log and
+  the heartbeat's `last_error_msg` give the real reason. Ten early endings in
+  a row on one connection log one WARNING.
+- **Verification (DGX):** full suite `4982 passed, 2 skipped`; 15 mutations of the new code,
+  each fails a test. mypy: only the known `imap_client.py:40`. Not run against
+  a real IMAP server: the BYE goes through a real `IMAPClient` against a local
+  socket server, the sync stop through the in-memory fake.
+- **Known limits:** one batch is not interruptible, so 50 large bodies on a
+  slow link can still outlast the grace. A BYE that arrives in the reply to
+  `DONE` itself (a narrow race) still reads as `socket error: EOF`.
 
 ## What's next
 
-### 1. **Review and merge #478** (yours), then restart the DGX daemon
-- **Acceptance:** `gh pr checks 478` pass; merged; `/v1/version` shows the
-  merge SHA after the deploy commands below.
-- **The deploy's own stop still runs the old code**, so it can be slow and can
-  still log the old warning. The **next** stop is the test: `journalctl --user
-  -u localmail-daemon | grep -E "Stopping|Stopped|shutdown grace"` shows about
-  a second between Stopping and Stopped. If a `still running: <thread>` line
-  appears instead, that thread is the unexplained half; debug it.
+### 1. **Review and merge #481** (yours), then restart the DGX daemon
+- **Acceptance:** `gh pr checks 481` pass; merged; #479 and #480 closed and
+  nothing else (`gh issue list`); `/v1/version` shows the merge SHA after the
+  deploy commands below.
+- **Then:** `journalctl --user -u localmail-daemon | grep -E "Stopping|Stopped|still running"`
+  after any later restart. A `still running` line now comes with the stack.
 
-### 2. **Deploy the Mac** (#476, #477, and #478 once merged) (carried)
+### 2. **Deploy the Mac** (#476, #477, #478, and #481 once merged) (carried)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
@@ -174,13 +157,13 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 ## Rulings made this session
 
 None by you. Mine, made while building:
-1. An IDLE check that ends early **renews** the IDLE instead of being treated
-   as a dead connection. Cost: one INBOX sync when a live connection does it.
-   None was seen in a 30 s Gmail wait.
-2. The stop check interval (1 s) is a **constant**, not a config key.
-3. `FakeIMAPClient.idle_check` now waits out its timeout, as the real one does.
-4. The code-next-to-punctuation limit is **documented, not fixed**: it needs a
-   migration and a decision.
+1. `sync_mailbox`'s `should_stop` is **required**, so a worker cannot forget it.
+2. A stop is asked for **between batches only**, not between messages: the
+   batch is the unit that is checkpointed.
+3. The early-ending threshold (10) is a **constant**, not a config key.
+4. `test_one_inbox_session_syncs_backlog_then_idles` sets its stop when IDLE
+   begins now. It set it before the session, and a stopped session no longer
+   syncs.
 
 **Deferred from #477's review** (minor; not fixed, not filed):
 - Arm 5 does not skip an alternative with no required term (`invoice OR
@@ -286,7 +269,7 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 8. **Always sync with `--extra mcp --extra extraction`.** On the DGX use
    `~/.local/bin/uv`. `uv sync --dry-run` is not read-only.
 9. **No ROADMAP.md.** That `/nextsession` step is a no-op.
-10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104 and 0.5–3 in 105**
+10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104, 0.5–3 in 105 and 1–2.5 in 107**
     (drugref and consensus pytest runs, not localmail). Check `uptime` before trusting any timing.
 
 ## Exact commands to resume
@@ -297,7 +280,7 @@ git fetch --prune origin                 # ALWAYS first
 git switch main && git pull --ff-only
 git log --oneline -1 origin/main         # THE authority
 gh pr list --state all --limit 4
-gh pr checks 478
+gh pr checks 481
 gh api 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' --jq '.[].number'
 gh issue list --limit 200 --json number --jq length
 
@@ -325,11 +308,11 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #478: 4960 + 2 skipped (session 106); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #481: 4982 passed, 2 skipped (session 107); Mac 4784 (session 102)
 # Faster (2:13 against ~5 min): split tests/test_*.py into 4 lists and run 4
 # pytest processes at once, each with its OWN database in LOCALMAIL_TEST_DSN
 # (create database localmail_shard_N; drop them afterwards). Never two on one.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 174 files with #478
+uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 174 files
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm test -- --run && npm run check   # 540, session 99

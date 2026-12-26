@@ -19,13 +19,17 @@ inherit:
 `ended_early` is not proof of a dead connection: over TLS a record carrying no
 application data wakes the socket too. The caller answers it by renewing the
 IDLE, which raises on a dead connection and costs one INBOX sync on a live one.
+`EarlyEndings` says when that has gone on for long enough to be worth a line.
+
+`bye_text` is for the caller too: a server hanging up during an IDLE gives its
+reason in a BYE, which `idle_check` returns like any other notification (#480).
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +38,9 @@ STOP_POLL_SECONDS = 1.0
 # How much sooner than asked an empty check may end and still count as a full
 # wait: a margin for clock and timer rounding.
 EARLY_RETURN_SLACK_SECONDS = 0.05
+# Early endings in a row on one connection before they are reported. A live
+# connection may have the odd one; this many means something keeps waking it.
+EARLY_ENDINGS_TO_REPORT = 10
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,37 @@ class IdleWait:
 
     responses: list[Any]
     ended_early: bool = False
+
+
+class EarlyEndings:
+    """Counts waits that ended early one after another on one connection."""
+
+    def __init__(self) -> None:
+        self._run = 0
+
+    def observe(self, ended_early: bool) -> bool:
+        """Note one wait. True exactly once per run of early endings: when it
+        reaches `EARLY_ENDINGS_TO_REPORT`. Any other wait ends the run."""
+        self._run = self._run + 1 if ended_early else 0
+        return self._run == EARLY_ENDINGS_TO_REPORT
+
+
+def bye_text(responses: Sequence[Any]) -> str | None:
+    """The text of the first BYE among parsed IDLE responses, or None if there
+    is none. imapclient cuts the line into tokens (numbers become ints, a
+    parenthesis a nested tuple), so it is put together again here."""
+    for response in responses:
+        if response and _token_text(response[0]).upper() == "BYE":
+            return " ".join(_token_text(token) for token in response[1:])
+    return None
+
+
+def _token_text(token: Any) -> str:
+    if isinstance(token, bytes):
+        return token.decode("utf-8", "replace")
+    if isinstance(token, tuple):
+        return f"({' '.join(_token_text(t) for t in token)})"
+    return str(token)
 
 
 def wait_for_idle(

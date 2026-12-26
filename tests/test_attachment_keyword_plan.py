@@ -180,3 +180,51 @@ def test_a_document_is_never_matched_to_messages_by_a_join_filter(
         cur.execute("SET LOCAL enable_bitmapscan = off")
     filters = _join_filters(_plan(db_conn, sql, params))
     assert [f for f in filters if "@>" in f] == []
+
+
+# --- a later word reads only the documents still in the running ----------
+
+def _chunk_scans(node: dict) -> list[dict]:
+    found = [node] if node.get("Relation Name") == "attachment_chunks" else []
+    for child in node.get("Plans", []):
+        found += _chunk_scans(child)
+    return found
+
+
+def _conditions(node: dict) -> str:
+    """Every condition on a scan, its bitmap index children included."""
+    text = " ".join(str(node.get(key, "")) for key in
+                    ("Index Cond", "Recheck Cond", "Filter"))
+    for child in node.get("Plans", []):
+        text += " " + _conditions(child)
+    return text
+
+
+def test_only_the_first_word_is_looked_up_archive_wide(db_conn) -> None:
+    """Each required word used to be its own archive-wide scan, intersected
+    afterwards, so a query cost the sum of its words' posting lists even
+    when nothing matched: measured on the DGX archive, 411 ms for a
+    ten-word question and 2.9 s for a pasted paragraph (review of #477).
+    Now every word after the first reads only the documents that still
+    hold all the words before it."""
+    seed_issue_archive(db_conn)
+    documents = matching_documents_sql(parse_query("alpha beta gamma delta"))
+    assert documents is not None
+    scans = _chunk_scans(_plan(db_conn, documents[0], documents[1]))
+    unrestricted = [s for s in scans if "sha256" not in _conditions(s)]
+    assert len(scans) == 4 and len(unrestricted) == 1
+
+
+def test_the_longest_word_is_the_one_looked_up_archive_wide(db_conn) -> None:
+    """Which word goes first decides the cost: after a rare word few
+    documents are left for the others to read. Nothing here knows how rare
+    a word is, but short words are the common ones (`the`, `of`, `in`), so
+    the longest goes first. Measured on the DGX archive, a ten-word
+    question took 133 ms in typed order (it opens with `what was the`)."""
+    seed_issue_archive(db_conn)
+    documents = matching_documents_sql(parse_query("of the zanzibar in"))
+    assert documents is not None
+    scans = _chunk_scans(_plan(db_conn, documents[0], documents[1]))
+    unrestricted = [s for s in scans if "sha256" not in _conditions(s)]
+    assert len(unrestricted) == 1
+    assert "zanzibar" in _conditions(unrestricted[0])

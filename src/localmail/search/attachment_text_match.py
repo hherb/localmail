@@ -31,11 +31,13 @@ can still take the primary key for a rare word and the date index for a
 common one. Every other form makes the attachment test a per-row filter
 and walks the archive for a rare or absent word (about 290 ms there).
 
-Two known imprecisions. An OR-ed alternative with no required term
+Three known imprecisions. An OR-ed alternative with no required term
 (``a OR -b``) is skipped, since an empty document satisfies it and it would
 match every document lacking a word (``names_match_sql`` turns the names
-half off for the same reason). And ``term_groups`` reads an ``or`` glued to
-what follows (``or"b"``) as a word where Postgres reads an operator.
+half off for the same reason). ``term_groups`` reads an ``or`` glued to
+what follows (``or"b"``) as a word where Postgres reads an operator. And
+it reads ``-a"b c"`` as one excluded term where Postgres excludes ``a``
+and requires the phrase.
 """
 from __future__ import annotations
 
@@ -104,59 +106,57 @@ def _among_sql(among: Sequence[bytes] | None) -> Sql:
     return " AND c.sha256 = ANY(%s)", [list(among)]
 
 
-def _term_documents(term: _Term, among: Sequence[bytes] | None) -> Sql:
-    """The documents with a chunk holding ``term``: one index scan.
+def _group_documents(group: _Group, among: Sequence[bytes] | None) -> Sql:
+    """The documents one alternative matches: every required term in some
+    chunk, no excluded term in any.
+
+    A chain: the first term is looked up archive-wide, and each later one
+    only among the documents that hold every term before it. Looking each
+    term up archive-wide and intersecting afterwards cost the sum of the
+    words' posting lists even when nothing matched: measured on the DGX
+    archive, 411 ms for a ten-word question and 2.9 s for a pasted
+    paragraph.
+
+    The longest term goes first. Which one does decides the cost (after a
+    rare word few documents are left to read), nothing here knows how rare
+    a word is, and the short words are the common ones.
 
     A term whose tsquery is empty (``²``, ``½``: a "word" to Python with no
     lexeme to Postgres) is ignored, as Postgres ignores it inside a whole
-    query. Here that means "every document", the neutral element of the
-    ``INTERSECT`` this feeds; the second branch supplies it, and costs
-    nothing for an ordinary term (its condition is constant for the
-    statement, so the scan under it never starts).
+    query: ``OR numnode(…) = 0`` lets every document through its step (the
+    planner folds it away for an ordinary term). A group of nothing but
+    such terms would then be "every document", so the group also needs one
+    term that has a lexeme.
     """
     among_sql, among_params = _among_sql(among)
-    q = term.tsquery_sql
-    sql = (
-        f"SELECT c.sha256 FROM {_CHUNKS} WHERE c.fts @@ {q}{among_sql}"
-        f" UNION ALL SELECT c.sha256 FROM {_CHUNKS}"
-        f" WHERE numnode({q}) = 0{among_sql}"
-    )
-    return sql, [term.text, *among_params, term.text, *among_params]
-
-
-def _group_documents(group: _Group, among: Sequence[bytes] | None) -> Sql:
-    """The documents one alternative matches: every required term in some
-    chunk (``INTERSECT``), no excluded term in any (``EXCEPT``).
-
-    Each term is its own scan, so a rare word stays cheap beside a common
-    one: measured on the DGX archive, ``invoice total`` took 10 ms this way
-    and 116 ms as one scan of every chunk holding either word, aggregated
-    per document.
-    """
-    among_sql, among_params = _among_sql(among)
+    several = len(group.required) > 1
+    sql = ""
     params: list[Any] = []
-    if len(group.required) == 1:
-        # One term: nothing to intersect, and an empty one matches nothing.
-        term = group.required[0]
-        sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
-               f" WHERE c.fts @@ {term.tsquery_sql}{among_sql}")
-        params += [term.text, *among_params]
-    else:
-        parts = []
-        for term in group.required:
-            term_sql, term_params = _term_documents(term, among)
-            parts.append(f"({term_sql})")
-            params += term_params
-        # Terms that are all empty would intersect to "every document".
+    longest_first = sorted(group.required, key=lambda t: -len(t.text))
+    for position, term in enumerate(longest_first):
+        q = term.tsquery_sql
+        holds, holds_params = f"c.fts @@ {q}", [term.text]
+        if several:
+            holds = f"({holds} OR numnode({q}) = 0)"
+            holds_params = [term.text, term.text]
+        if position == 0:
+            sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
+                   f" WHERE {holds}{among_sql}")
+            params = [*holds_params, *among_params]
+        else:
+            sql = (f"SELECT DISTINCT c.sha256 FROM {_CHUNKS}"
+                   f" WHERE {holds} AND c.sha256 = ANY(ARRAY({sql}))")
+            params = [*holds_params, *params]
+    if several:
         some_lexeme = " OR ".join(
             f"numnode({t.tsquery_sql}) > 0" for t in group.required)
-        sql = (f"SELECT g.sha256 FROM ({' INTERSECT '.join(parts)}) g"
-               f" WHERE {some_lexeme}")
+        sql = f"SELECT g.sha256 FROM ({sql}) g WHERE {some_lexeme}"
         params += [t.text for t in group.required]
     for term in group.excluded:
-        sql = (f"({sql}) EXCEPT (SELECT c.sha256 FROM {_CHUNKS}"
-               f" WHERE c.fts @@ {term.tsquery_sql}{among_sql})")
-        params += [term.text, *among_params]
+        sql = (f"SELECT x.sha256 FROM ({sql}) x WHERE NOT EXISTS ("
+               f"SELECT 1 FROM {_CHUNKS} WHERE c.sha256 = x.sha256"
+               f" AND c.fts @@ {term.tsquery_sql})")
+        params.append(term.text)
     return sql, params
 
 

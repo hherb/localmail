@@ -55,3 +55,46 @@ def test_build_corpus_seeds_db_messages_and_blobs(db_conn, tmp_path) -> None:
         row = cur.fetchone()
         assert row is not None
         assert row[0] >= 10
+
+
+# --- #475: exact codes that occur only inside an attachment -----------------
+
+def _exact_code_queries() -> list[dict]:
+    import json
+    from pathlib import Path
+    suite = json.loads(
+        (Path(__file__).parent / "fixtures" / "attachment_queries.json").read_text())
+    return suite["exact_code_queries"]
+
+
+def test_every_exact_code_occurs_in_one_attachment_and_nowhere_else(
+    db_conn, tmp_path,
+) -> None:
+    """The eval's exact-code gate is only a test of keyword search over
+    attachment text if the code is in no subject and no body."""
+    from tests._attachment_corpus import build_corpus
+    fixtures = build_corpus(db_conn, attachments_root=tmp_path)
+    queries = _exact_code_queries()
+    assert len(queries) >= 2
+    for q in queries:
+        carrying = [f for f in fixtures if f["tag"] and q["query"] in f["tag"]]
+        assert [f["subject"] for f in carrying] == [q["relevant_subject"]]
+        with db_conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM messages WHERE subject ILIKE %s"
+                " OR body_text ILIKE %s", (f"%{q['query']}%",) * 2)
+            assert cur.fetchone() == (0,)
+
+
+def test_exact_code_failure_says_what_went_wrong() -> None:
+    from tests.acceptance.run_attachment_eval import exact_code_failure
+    ok = exact_code_failure("Q1", relevant="A", ranked=["A", "B"], dated=["A"])
+    assert ok is None
+    second = exact_code_failure("Q1", relevant="A", ranked=["B", "A"], dated=["A"])
+    assert second is not None and "ranked 2" in second and "Q1" in second
+    absent = exact_code_failure("Q1", relevant="A", ranked=["B"], dated=["A"])
+    assert absent is not None and "not in the ranked results" in absent
+    extra = exact_code_failure("Q1", relevant="A", ranked=["A"], dated=["A", "B"])
+    assert extra is not None and "sort=date" in extra
+    missing = exact_code_failure("Q1", relevant="A", ranked=["A"], dated=[])
+    assert missing is not None and "sort=date" in missing

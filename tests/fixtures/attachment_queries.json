@@ -35,5 +35,10 @@
     {"lang": "en", "query": "ML researcher screening interview", "relevant_subjects": ["Invite"]},
 
     {"lang": "en", "query": "Berlin office Q4 budget hackathon October", "relevant_subjects": ["Budget spreadsheet", "All-hands deck"]}
+  ],
+  "_exact_code_doc": "Gate C (#475): each query is a code that occurs only inside one attachment. Its message must rank first under the default sort and be the only hit under sort=date.",
+  "exact_code_queries": [
+    {"query": "QX7-KLM", "relevant_subject": "Travel booking"},
+    {"query": "INV-88731-B", "relevant_subject": "Accounts copy"}
   ]
 }

@@ -11,11 +11,12 @@ daemon's teardown joined each thread with its own timeout — `2 × grace` per
 account, non-overlapping — so with two or more accounts a perfectly healthy
 child was SIGKILLed on every stop and restart.
 
-The fix has two halves and both live here so they cannot drift apart:
+The fix's parts live here so they cannot drift apart:
 
 * `wind_down_threads` (with `remaining_seconds`) lets the daemon spend the
   budget as **one wall-clock deadline** across every join instead of a
   per-thread timeout, making `shutdown_grace_seconds` mean what its name says.
+* `unfinished_names` says which workers outlived that deadline.
 * `supervisor_kill_after` derives the supervisor's kill deadline from that
   budget, adding the margin the child needs *after* its last join (closing the
   pool, final log line, interpreter teardown).
@@ -82,6 +83,24 @@ class Joinable(Protocol):
     def join(self, timeout: float | None = None) -> None: ...
 
 
+class NamedWorker(Protocol):
+    """A `threading.Thread`-shaped worker that can say whether it is done."""
+
+    name: str
+
+    def is_alive(self) -> bool: ...
+
+
+def unfinished_names(threads: Sequence[NamedWorker]) -> list[str]:
+    """Names of the workers still running, for the caller's warning.
+
+    Asked after `wind_down_threads`, rather than inferred from an empty budget:
+    a worker can finish on the last join, and "some worker threads" does not
+    say which one to look at.
+    """
+    return [t.name for t in threads if t.is_alive()]
+
+
 def wind_down_threads(
     *,
     stop_events: Sequence[Stoppable],
@@ -102,7 +121,7 @@ def wind_down_threads(
 
     Signalled up-front the workers wind down concurrently, so the budget bounds
     the *slowest* one instead of their sum and `shutdown_grace_seconds` means
-    what its name says. Returns the unspent remainder for the caller to log.
+    what its name says. Returns the unspent remainder.
 
     `clock` is injected so the budget arithmetic is unit-testable without
     sleeping.

@@ -274,8 +274,9 @@ INFO  [work-fastmail] idle: re-issuing after 600s</code></pre>
       <li>Exits with status 0.</li>
     </ol>
     <p>The whole wind-down shares one time budget,
-    <code>[daemon] shutdown_grace_seconds</code> (default 30 s); if it runs
-    out the daemon logs a warning saying so, which is your cue to raise
+    <code>[daemon] shutdown_grace_seconds</code> (default 30 s). An idle
+    daemon stops in about a second. If the budget runs out the daemon logs a
+    warning naming the threads still running, which is your cue to raise
     it.</p>
     <p>If a worker ever seems stuck (its heartbeat goes stale while the daemon
     stays up), <code>kill -USR1 &lt;daemon pid&gt;</code> writes every

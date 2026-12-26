@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import threading
 
-from localmail.shutdown_budget import wind_down_threads
+from localmail.config import Config
+from localmail.daemon import Daemon
+from localmail.shutdown_budget import unfinished_names, wind_down_threads
 
 
 class _FakeClock:
@@ -155,3 +157,51 @@ def test_works_with_real_events_and_threads() -> None:
     assert ran.is_set()
     assert not t.is_alive()
     assert 0.0 <= left <= 5.0
+
+
+def test_unfinished_names_lists_only_the_threads_still_running() -> None:
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, name="idle-stuck", daemon=True)
+    done = threading.Thread(target=lambda: None, name="poll-done", daemon=True)
+    stuck.start()
+    done.start()
+    done.join()
+    try:
+        assert unfinished_names([stuck, done]) == ["idle-stuck"]
+    finally:
+        release.set()
+        stuck.join()
+
+
+def test_the_shutdown_warning_names_the_thread_that_overran(
+    db_dsn, db_conn, caplog,
+) -> None:
+    """"Some worker threads" left two overruns on the DGX unexplained."""
+    cfg = Config.model_validate({
+        "database": {"dsn": db_dsn}, "daemon": {"shutdown_grace_seconds": 0.05},
+    })
+    daemon = Daemon(cfg)
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, name="stuck-worker", daemon=True)
+    stuck.start()
+    daemon._worker_threads.append(stuck)
+    try:
+        with caplog.at_level("WARNING", logger="localmail.daemon"):
+            daemon._shutdown_all_threads(None)
+    finally:
+        release.set()
+        stuck.join()
+    assert [r.getMessage() for r in caplog.records if "stuck-worker" in r.getMessage()]
+
+
+def test_a_shutdown_whose_threads_all_finished_does_not_warn(
+    db_dsn, db_conn, caplog,
+) -> None:
+    """Even with nothing of the budget left: they did finish."""
+    cfg = Config.model_validate({
+        "database": {"dsn": db_dsn}, "daemon": {"shutdown_grace_seconds": 0.0},
+    })
+    daemon = Daemon(cfg)
+    with caplog.at_level("WARNING", logger="localmail.daemon"):
+        daemon._shutdown_all_threads(None)
+    assert caplog.records == []

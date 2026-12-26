@@ -37,7 +37,7 @@ from .heartbeat import (
 from .idle import run_inbox_idle_loop
 from .poller import run_poll_loop
 from .retry import retry_with_backoff
-from .shutdown_budget import Joinable, wind_down_threads
+from .shutdown_budget import unfinished_names, wind_down_threads
 from .version_report import log_version_diagnostic
 from .worker import WorkerContext
 
@@ -583,24 +583,24 @@ class Daemon:
             self._account_threads.pop(account_id)
             for account_id in list(self._account_threads)
         ]
-        threads: list[Joinable] = [
+        threads: list[threading.Thread] = [
             t for b in bundles for t in (b.idle_thread, b.poll_thread)
         ]
         threads += self._worker_threads
         if listener is not None:
             threads.append(listener)
 
-        left = wind_down_threads(
+        wind_down_threads(
             stop_events=[b.stop_event for b in bundles],
             threads=threads,
             grace_seconds=self.cfg.daemon.shutdown_grace_seconds,
             clock=self._clock,
         )
-        if left <= 0.0:
+        unfinished = unfinished_names(threads)
+        if unfinished:
             log.warning(
-                "shutdown grace of %.1fs was exhausted; some worker threads "
-                "may not have finished",
-                self.cfg.daemon.shutdown_grace_seconds,
+                "shutdown grace of %.1fs was exhausted; still running: %s",
+                self.cfg.daemon.shutdown_grace_seconds, ", ".join(unfinished),
             )
         # After the joins, so slow DB IO cannot eat the join budget.
         for bundle in bundles:

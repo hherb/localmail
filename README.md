@@ -201,8 +201,10 @@ a child and binds a Unix control socket at
 `[daemon] shutdown_grace_seconds` (default 30) is the **total** wall-clock
 budget the daemon spends winding its worker threads down, not a per-thread
 timeout: every worker is signalled first and they wind down concurrently, so
-the budget bounds the slowest one rather than their sum. If it is exhausted the
-daemon logs a warning naming it, which is the signal to raise it.
+the budget bounds the slowest one rather than their sum. An idle daemon stops in
+about a second; the budget is for a worker caught mid-batch. If it is exhausted
+the daemon logs a warning naming the budget and the threads still running, which
+is the signal to raise it.
 
 The supervisor deliberately waits **longer** than that before escalating
 SIGTERM to SIGKILL — the child is still closing its connection pool and exiting

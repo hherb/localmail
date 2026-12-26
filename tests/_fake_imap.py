@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import imaplib
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -156,7 +157,14 @@ class FakeIMAPClient:
         return ((), ())
 
     def idle_check(self, timeout: float = 0.0) -> list:
-        # Don't actually sleep — tests need to run instantly.
+        """Pending responses at once, else [] after `timeout`, like the real one.
+
+        An empty answer before the timeout means a closed connection
+        (`localmail.idle_wait`), so this must wait; a test keeps it short by
+        patching `idle.HEARTBEAT_SECONDS`.
+        """
+        if not self._idle_pending:
+            time.sleep(timeout)
         responses = list(self._idle_pending)
         self._idle_pending.clear()
         return responses

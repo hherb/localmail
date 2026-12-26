@@ -91,7 +91,10 @@ def _fake_open_connection(imap, account, **kw):  # noqa: ARG001
 # --- _idle_step --------------------------------------------------------------
 
 
-def test_idle_step_returns_same_deadline_when_nothing_happens(pool, tmp_path: Path):
+def test_idle_step_returns_same_deadline_when_nothing_happens(
+    pool, tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(idle_mod, "HEARTBEAT_SECONDS", 0.1)
     imap = FakeIMAPClient()
     imap.add_folder("INBOX")
     imap.idle()

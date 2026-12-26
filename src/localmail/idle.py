@@ -21,6 +21,7 @@ import time
 from typing import Any
 
 from .heartbeat import safe_heartbeat
+from .idle_wait import wait_for_idle
 from .imap_client import open_connection
 from .sync import sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
@@ -82,33 +83,33 @@ def _one_inbox_session(ctx: WorkerContext) -> None:
 
 
 def _idle_step(ctx: WorkerContext, imap: Any, account_id: int, renew_at: float) -> float:
-    """Wait briefly for IDLE notifications. If any, sync and re-issue IDLE.
-    If the renewal deadline is reached, force-cycle IDLE. Return the next
-    renewal deadline (monotonic timestamp)."""
+    """Wait briefly for IDLE notifications, then re-issue IDLE if any came, if
+    the renewal deadline is reached, or if the wait ended early (a connection
+    the server closed raises here and is reopened by the caller). Return the
+    next renewal deadline (monotonic timestamp)."""
     safe_heartbeat(ctx.pool, worker_kind="idle",
                    account_id=ctx.account_id, state="idle")
     budget = max(1.0, renew_at - time.monotonic())
-    timeout = float(min(HEARTBEAT_SECONDS, budget))
-    responses = imap.idle_check(timeout=timeout) or []
+    wait = wait_for_idle(
+        imap, ctx.stop, timeout=float(min(HEARTBEAT_SECONDS, budget))
+    )
 
     if ctx.stop.is_set():
         return renew_at
 
-    if responses:
-        imap.idle_done()
+    renewal_due = time.monotonic() >= renew_at - RENEW_GUARD_SECONDS
+    if not (wait.responses or wait.ended_early or renewal_due):
+        return renew_at
+
+    # The server may announce mail along with its reply to DONE.
+    _text, late_responses = imap.idle_done()
+    if wait.responses or late_responses:
         safe_heartbeat(ctx.pool, worker_kind="idle",
                        account_id=ctx.account_id, state="syncing",
                        current_folder=INBOX)
         _sync_inbox(ctx, imap, account_id)
-        imap.idle()
-        return time.monotonic() + ctx.idle_renew_seconds
-
-    if time.monotonic() >= renew_at - RENEW_GUARD_SECONDS:
-        imap.idle_done()
-        imap.idle()
-        return time.monotonic() + ctx.idle_renew_seconds
-
-    return renew_at
+    imap.idle()
+    return time.monotonic() + ctx.idle_renew_seconds
 
 
 def _ensure_inbox_row(ctx: WorkerContext):

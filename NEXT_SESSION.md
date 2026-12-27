@@ -12,7 +12,10 @@
 > embedded-image backfill has run. **The Mac does not**: it still needs #476,
 > #477, #478, #481 and #483 together, and it is not reachable from the DGX.
 >
-> **Session 109 ran on the DGX**, in a worktree with its own venv.
+> **Session 109 ran on the DGX**, in a worktree with its own venv. **Node and
+> npm are installed there now**, so the GUI's frontend checks run on the DGX;
+> its Rust half still needs system libraries only you can install (see the
+> commands at the end).
 >
 > **Open issues: 22**, 21 once #486 is merged (#485 is new). **Open Dependabot
 > alerts: 4** (#71, #242, #243, #245), each left open for a reason recorded in
@@ -126,12 +129,16 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   tests/fixtures/attachment_queries.json` (ocrmac has not read its new scanned
   fixture).
 - **`npm audit fix` in `gui/`** for #242 (vite dev server): `npm audit` clean,
-  `npm test -- --run` and `npm run check` pass, lock-only diff.
+  `npm test -- --run` and `npm run check` pass, lock-only diff. This no
+  longer needs the Mac: the DGX has Node now (`npm audit` there reports 4
+  vulnerabilities, 3 high and 1 critical, on `main`'s lock).
 - **Was mail lost to the renumbering bug #481 fixed?** `grep "uidvalidity
   changed"` in the Mac's daemon logs. The DGX journal has none. For a folder it
   names, set `mailboxes.uidnext` to 1 with the daemon stopped and sync.
 
-### 3. **Show `embedded` in the GUI** (small; needs the Mac for npm)
+### 3. **Show `embedded` in the GUI** (small; the frontend can be tested on the DGX)
+- The Rust half (the struct field) cannot be built on the DGX until the
+  system libraries below are installed; CI's cargo jobs check it meanwhile.
 - The message view's attachment list still shows logos, and once
   `backfill-nested-attachments` has run it shows more of them (7,122 more
   entries on the DGX). The Rust
@@ -370,7 +377,13 @@ git -C ~/src/localmail fetch --prune origin
 git -C ~/src/localmail worktree add ~/src/localmail-wt/<name> -b <branch> origin/main
 cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --frozen --extra mcp --extra extraction
 ~/.local/bin/uv tool run uv@latest lock -P <package>     # never lock with 0.11.32
-# The DGX has no Node and no webkit/gtk dev libraries: no npm, no GUI build.
+# The DGX has Node 22.24.0 and npm 10.9.9 since session 109 (official arm64
+# build under ~/.local/share/node, linked into ~/.local/bin). In a worktree:
+#   cd gui && npm ci && npm run check && npm test -- --run    # 540 passed, 0 errors
+# It still has no webkit/gtk dev libraries, so nothing under gui/src-tauri
+# builds. That needs your password, once:
+#   sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+#     libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
 # The test database is localmail_test in the localmail-pg container (port 5532).
 
 # Load before trusting any timing; no other LOCALMAIL pytest may be running.
@@ -386,7 +399,7 @@ unset VIRTUAL_ENV && uv run pytest -q              # DGX with #486: 5169 passed,
 uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (178 files, with #486)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
-cd gui && npm test -- --run && npm run check   # 540, session 99
+cd gui && npm test -- --run && npm run check   # 540 (Mac session 99; DGX session 109)
 cd gui/src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings   # 159, session 103
 ```
 

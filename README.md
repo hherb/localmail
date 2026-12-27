@@ -1467,6 +1467,14 @@ and then proceeds once the first finishes, or fails after
 once, give each its own database via `LOCALMAIL_TEST_DSN` — the lock is keyed
 on the database name, so distinct databases never block each other.
 
+**The suite leaves one small database behind, on purpose.** The tests of that
+lock take their own locks in a second database, named after the test database
+(`localmail_test_lockprobe` by default). It is created on first use and kept:
+dropping a database makes Postgres wait for a checkpoint that syncs every file
+the test run created, which added up to 90 seconds to each run. If you drop a
+scratch test database yourself after a run, expect that wait, and drop its
+`_lockprobe` sibling too.
+
 **The standalone acceptance harnesses take the same lock.** The five
 `tests/acceptance/run_*.py` scripts truncate the same tables against the same
 DSN, so until #337 they could corrupt a running suite exactly as a second

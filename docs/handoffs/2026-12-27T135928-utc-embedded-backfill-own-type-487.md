@@ -53,6 +53,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | `a40673a` | the slow test shard (below); README and CLAUDE.md for #487 |
 | `e8e9531` | README: the suite keeps its lock-probe database |
 | `e613118` | what the review found, below |
+| `5fc7c2b` | the final review's one finding (the slow test shard, below) |
 | others | this handoff |
 
 - **What was wrong:** `backfill-embedded-attachments` decided "is this shown
@@ -83,8 +84,8 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   - a stored entry the re-read mail does not hold was still judged by its
     blob row, which is #487's own mistake; such a message is now left alone;
   - three properties no test would have caught a regression in.
-- **Verification (DGX):** full suite 5,274 passed, 2 skipped; mypy no issues
-  in 178 files; CI green on both Pythons at `a8d24f4`, the commit before
+- **Verification (DGX):** full suite 5,275 passed, 2 skipped; mypy no issues
+  in 178 files; CI green on both Pythons at `5fc7c2b`, the commit before
   this file's last edit (`gh pr checks 489` is the authority); 34 mutations
   of the change, 33 caught. The survivor cannot change a result (CLAUDE.md
   says why).
@@ -102,11 +103,17 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Fix:** the scratch database is named after the test database
   (`localmail_test_lockprobe` by default), created once and kept. A
   connection an earlier run left in it is closed at setup.
+- **The final review found one fault in that setup** (fixed in `5fc7c2b`):
+  it also tried to terminate an autovacuum worker that happened to be in
+  the scratch database, which a role that is not a superuser may not do.
+  The lock tests would then all have failed at setup. It closes clients'
+  connections only now. Not reproduced (the DGX and CI roles are
+  superusers); pinned with a parallel worker standing in.
 - **Result on the DGX:** the 8-shard suite takes **0:47**, was 2:16. A
   single-process run takes 3:55; it was not timed before the change.
 - **CI did not get faster** (pytest step 272 s and 295 s, against 198 s and
   256 s on `main`'s last run). The drop is cheap on a fresh CI container.
-- **Verification:** 10 mutations of the fixture, each caught.
+- **Verification:** 11 mutations of the fixture, each caught.
 
 ## What's next
 
@@ -422,7 +429,7 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5274 passed, 2 skipped, 3:55 (session 110, on #489); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5275 passed, 2 skipped, 3:55 (session 110, on #489); Mac 4784 (session 102)
 # Faster (0:47 on the DGX with 8, on #489):
 # split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database

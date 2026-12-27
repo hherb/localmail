@@ -51,12 +51,13 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | SHA | What |
 |---|---|
 | `a4be437` | #365: the rule, the filter, the wire field, the backfill, the docs |
-| next | this handoff |
+| `014da43` | a shown image over 1 MB still counts (your decision) |
+| others | this handoff |
 
 - **What changed:** a part the HTML body shows through `<img src="cid:…">` is
   marked `"embedded": true` when the message is stored, and `has_attachment`,
-  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,560 of
-  7,686 matches held nothing else. `embedded` is also on each attachment entry
+  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,511 of
+  7,686 matches held nothing else. A shown image over 1 MB still counts. `embedded` is also on each attachment entry
   in the message detail and in the search `attachments` field; `api_minor` 8.
 - **`localmail backfill-embedded-attachments [--dry-run]`** marks stored
   messages. Until it runs they count as before.
@@ -64,11 +65,10 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   attributes per tag, and this parse runs during sync, so it is capped
   (500,000 characters, 30,000 tags). The sanitizer itself, which runs when a
   message is opened, is still uncapped (pre-existing; not filed).
-- **Verification (DGX):** full suite 5,061 passed, 2 skipped (two exact-shape
-  assertions failed in the full run and were updated and re-run after it); 19
-  mutations, each caught; mypy only the known `imap_client.py:40`. The
+- **Verification (DGX):** full suite 5,070 passed, 2 skipped; 29 mutations,
+  each caught; mypy only the known `imap_client.py:40`. The
   backfill was rehearsed on a copy of the live archive without raw bytes:
-  5.7 s, and a second run changed nothing. It has **not** run on a live
+  5.9 s, and a second run changed nothing. It has **not** run on a live
   archive.
 
 ### Codes next to punctuation: decided, left alone (#482)
@@ -86,7 +86,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   without `--dry-run`.
 - **Acceptance:** `gh pr checks 483` pass; #365 closed and nothing else;
   `/v1/version` shows `api_minor` 8 and the merge SHA; the dry run reports about
-  2,630 of 7,690 messages, about 2,560 with no other attachment; a second real
+  2,609 of 7,690 messages, about 2,511 with no other attachment; a second real
   run reports 0; a `has_attachment` search no longer lists logo-only mail.
 
 ### 2. **Deploy the Mac** (#476, #477, #478, #481, and #483 once merged)
@@ -94,8 +94,8 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
   this one), `init-db`, start the daemon, restart serve, then the backfill
-  from item 1 (the issue predicts about 3,356 of 16,819 with no other
-  attachment; a very different number needs explaining).
+  from item 1 (the issue counted 3,356 of 16,819 with no other
+  attachment, before the 1 MB limit; a very different number needs explaining).
 - **Acceptance:** `/v1/version` reports `api_minor` 8; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -169,10 +169,11 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 Yours:
 1. **Codes next to punctuation: leave it** (#482).
 2. **#365 was the issue to build.**
+3. **Photos in the body still count as attachments.** Done as a 1 MB limit
+   (`embedded_images.MAX_EMBEDDED_IMAGE_BYTES`).
 
 Mine, made while building:
-1. Only the embedded mark decides; there is **no size rule** for inline photos
-   (see the first open decision below).
+1. The limit is **1 MB**, and an image of unknown size counts.
 2. The two caps are **constants**, not config keys. Past them, images count.
 3. The mark is recomputed on every backfill run, so a stale one is dropped.
 
@@ -201,12 +202,11 @@ Mine, made while building:
 
 In this list #477 is merged; on the Mac it is not deployed yet.
 
-000000. **Inline photos stop counting as attachments (#483).** 49 of the
-        2,560 messages that drop out on the DGX hold an image over 1 MB (230
-        over 200 KB), probably photos a mail app put in the body. The rule in
-        #365 implies this. If you want them kept, a size threshold is a small
-        change plus a backfill re-run. `attachment_name:` finds them today.
-
+000000. **A photo shrunk below 1 MB is still taken for decoration (#483).**
+        On the DGX 181 messages with nothing else hold a shown image between
+        200 KB and 1 MB; few of those look like photos by name. Lowering the
+        limit is a one-line change plus a backfill re-run. `attachment_name:`
+        finds such mail today.
 00000. **#477 changes how every search statement is planned**, not only
        the new ones: none is server-prepared any more and each retrieval
        transaction runs with `jit` off. Both came from measurements on the
@@ -325,8 +325,10 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #483: 5061 passed, 2 skipped (session 108); Mac 4784 (session 102)
-# Faster (2:07 on the DGX with 8; one shard took 122 s, the rest under 55):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #483: 5070 passed, 2 skipped (session 108); Mac 4784 (session 102)
+# Faster (2:17 on the DGX with 8; one shard took 132 s, the rest under 55. The same
+# files took 52 s in all when split four ways, so give the docling test files,
+# the likely cause, a process of their own):
 # split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N; drop them afterwards). Never two on one.

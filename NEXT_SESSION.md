@@ -14,7 +14,7 @@
 >
 > **Session 108 ran on the DGX**, in a worktree with its own venv.
 >
-> **Open issues: 21**, 20 once #483 is merged (#482 is new). **Open Dependabot
+> **Open issues: 22**, 21 once #483 is merged (#482 and #484 are new). **Open Dependabot
 > alerts: 4** (#71, #242, #243, #245), each left open for a reason recorded in
 > CLAUDE.md's December round. #242 (vite, dev server only) is rated critical.
 >
@@ -52,24 +52,34 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 |---|---|
 | `a4be437` | #365: the rule, the filter, the wire field, the backfill, the docs |
 | `014da43` | a shown image over 1 MB still counts (your decision) |
+| the review commit | what the review found, below |
 | others | this handoff |
 
-- **What changed:** a part the HTML body shows through `<img src="cid:…">` is
+- **What changed:** an image the HTML body shows through `<img src="cid:…">` is
   marked `"embedded": true` when the message is stored, and `has_attachment`,
-  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,511 of
-  7,686 matches held nothing else. A shown image over 1 MB still counts. `embedded` is also on each attachment entry
-  in the message detail and in the search `attachments` field; `api_minor` 8.
+  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,506 of
+  7,686 matches held nothing else. A shown image over 1 MB still counts.
+  `embedded` is also on each attachment entry in the message detail and in the
+  search `attachments` field; `api_minor` 8.
 - **`localmail backfill-embedded-attachments [--dry-run]`** marks stored
   messages. Until it runs they count as before.
-- **Found while building it:** nh3 is quadratic in nesting depth and in
-  attributes per tag, and this parse runs during sync, so it is capped
-  (500,000 characters, 30,000 tags). The sanitizer itself, which runs when a
-  message is opened, is still uncapped (pre-existing; not filed).
-- **Verification (DGX):** full suite 5,070 passed, 2 skipped; 29 mutations,
-  each caught; mypy only the known `imap_client.py:40`. The
-  backfill was rehearsed on a copy of the live archive without raw bytes:
-  5.9 s, and a second run changed nothing. It has **not** run on a live
-  archive.
+- **The review found one blocker, now fixed.** The HTML parse this PR runs when
+  mail arrives could use gigabytes for a small crafted mail (89 KB: 8.7 GB) and
+  abort the daemon, which would then fetch the same mail again. The first
+  version's caps did not stop it.
+- **Also fixed:** a PDF named in an `<img>` was marked as an image; of two
+  parts sharing a Content-ID both were marked; Ctrl-C was mostly swallowed
+  during the parse; bodies too large to check were not reported.
+- **Not fixed, needs your decision:** `serve` still parses such a mail without
+  a bound when someone opens it. Older than this PR. Not filed, because the
+  repository is public.
+- **Filed: #484.** Images in a nested `multipart/related` are never stored:
+  2,767 of the 5,297 DGX messages that show an image.
+- **Verification (DGX):** full suite 5,105 passed, 2 skipped; 29 mutations of
+  the first version and 16 of the review's changes, each caught; mypy only the
+  known `imap_client.py:40`. A read-only dry run on the live archive: 5.8 s,
+  2,604 messages to mark. The first version's backfill was rehearsed on a
+  copy; it has **not** written to a live archive.
 
 ### Codes next to punctuation: decided, left alone (#482)
 
@@ -86,7 +96,8 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   without `--dry-run`.
 - **Acceptance:** `gh pr checks 483` pass; #365 closed and nothing else;
   `/v1/version` shows `api_minor` 8 and the merge SHA; the dry run reports about
-  2,609 of 7,690 messages, about 2,511 with no other attachment; a second real
+  2,604 of 7,690 messages, about 2,506 with no other attachment, and 4 too
+  large to check; a second real
   run reports 0; a `has_attachment` search no longer lists logo-only mail.
 
 ### 2. **Deploy the Mac** (#476, #477, #478, #481, and #483 once merged)
@@ -127,6 +138,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   looked at; check the traceback before assuming it is the same cause.
 
 ### 5. **Other candidates**
+- **#484** (store nested inline images; needs a re-parse of old mail).
 - **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
   in CI?), #363, #459, #482.
 - `HttpError::from_reqwest` still uses bare `is_timeout()` (carried).
@@ -174,7 +186,7 @@ Yours:
 
 Mine, made while building:
 1. The limit is **1 MB**, and an image of unknown size counts.
-2. The two caps are **constants**, not config keys. Past them, images count.
+2. The caps are **constants**, not config keys. Past them, images count.
 3. The mark is recomputed on every backfill run, so a stale one is dropped.
 
 **Deferred from #477's review** (minor; not fixed, not filed):
@@ -191,7 +203,7 @@ Mine, made while building:
   arm 4), not `COALESCE(internal_date, date_sent)`.
 - `estimate-upgrade` under-projects `0040` (about 4.7 s for the DGX copy;
   7–9 s measured).
-- `searcher.py:845` still says "four arms"; two older CLAUDE.md entries
+- `searcher.py:846` still says "four arms"; two older CLAUDE.md entries
   still say `4 * candidates_per_arm` and "one `ORDER BY m.date_sent`";
   `_TS_WEIGHT_LABELS` is defined below its use; three test files re-declare
   a fake embedding class.

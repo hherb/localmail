@@ -169,3 +169,14 @@ def test_write_attachments_leaves_a_shown_photo_unmarked(
     logo.payload += b"x"
     assert "embedded" not in write_attachments(db_conn, parsed, root=tmp_path)[0]
     db_conn.commit()
+
+
+def test_write_attachments_marks_a_logo_whose_bytes_are_already_stored(
+    db_conn, tmp_path: Path,
+):
+    """A signature logo arrives with every mail of its sender."""
+    parsed = parse_message(_eml.html_with_mixed_parts())
+    first = write_attachments(db_conn, parsed, root=tmp_path)
+    assert write_attachments(db_conn, parsed, root=tmp_path) == first
+    assert first[0].get("embedded") is True
+    db_conn.commit()

@@ -4,8 +4,8 @@
 """Mark embedded images on messages stored before #365.
 
 The rule (``embedded_images.mark_embedded``) needs only the stored
-``body_html``, ``attachments`` and blob sizes, so nothing is re-parsed or re-fetched. A
-command and not a migration because the rule is Python.
+``body_html``, ``attachments`` and blob rows, so nothing is re-parsed or
+re-fetched. A command and not a migration because the rule is Python.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from localmail.embedded_images import is_embedded, mark_embedded
+from localmail.api.sanitize import too_large_to_scan
+from localmail.embedded_images import Blob, cid_map, is_embedded, mark_embedded
 
 #: Messages read and committed at a time. Each brings its HTML body along
 #: (1.3 MB at most on the DGX).
@@ -30,31 +31,34 @@ ORDER BY id LIMIT %s
 """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EmbeddedBackfill:
     #: Messages with at least one stored part.
     scanned: int
-    #: Those whose stored entries were (or, in a dry run, would be) rewritten.
+    #: Those whose stored entries were (or, in a dry run, would be) rewritten,
+    #: to set a mark or to drop one that no longer holds.
     changed: int
     #: Those with nothing but embedded images: no longer "with attachments".
     only_embedded: int
+    #: Those whose HTML body is past a scan cap, so all their parts count.
+    too_large: int
 
 
-def _blob_sizes(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, int]:
-    """Decoded length per ``sha256`` (hex) the entries name. A malformed hash,
-    or one with no blob row, is absent."""
-    wanted: dict[bytes, str] = {}
+def _blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
+    """The blob rows the entries name, by lower-case hex. A malformed hash, or
+    one with no blob row, is absent."""
+    wanted: set[bytes] = set()
     for entry in entries:
         sha = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(sha, str):
             continue
         try:
-            wanted[bytes.fromhex(sha)] = sha
+            wanted.add(bytes.fromhex(sha))
         except ValueError:
             continue
-    cur.execute("SELECT sha256, size_bytes FROM attachment_blobs WHERE sha256 = ANY(%s)",
-                (list(wanted),))
-    return {wanted[bytes(sha)]: size for sha, size in cur.fetchall()}
+    cur.execute("SELECT sha256, size_bytes, mime_type FROM attachment_blobs"
+                " WHERE sha256 = ANY(%s)", (list(wanted),))
+    return {bytes(sha).hex(): Blob(size, mime) for sha, size, mime in cur.fetchall()}
 
 
 def backfill_embedded(
@@ -64,19 +68,21 @@ def backfill_embedded(
 
     Commits after each batch, so an interrupted run keeps its work; safe to
     re-run, and a row already right is not rewritten. Messages stored while
-    it runs are marked by the writer.
+    it runs are marked by the writer, once the daemon runs this version.
     """
-    scanned = changed = only_embedded = 0
+    scanned = changed = only_embedded = too_large = 0
     last_id = 0
     while True:
         with conn.cursor() as cur:
             cur.execute(_NEXT_BATCH_SQL, (last_id, BATCH_ROWS))
             batch = cur.fetchall()
-            sizes = _blob_sizes(cur, (e for _, entries, _ in batch for e in entries))
+            blobs = _blobs(cur, (e for _, entries, _ in batch for e in entries))
             for message_id, entries, body_html in batch:
-                marked = mark_embedded(entries, body_html, sizes=sizes)
+                marked = mark_embedded(entries, body_html, blobs=blobs)
                 scanned += 1
                 only_embedded += all(is_embedded(e) for e in marked)
+                too_large += bool(body_html and cid_map(entries)
+                                  and too_large_to_scan(body_html))
                 if marked == entries:
                     continue
                 changed += 1
@@ -85,5 +91,6 @@ def backfill_embedded(
                                 (Jsonb(marked), message_id))
         conn.commit()
         if not batch:
-            return EmbeddedBackfill(scanned, changed, only_embedded)
+            return EmbeddedBackfill(scanned=scanned, changed=changed,
+                                    only_embedded=only_embedded, too_large=too_large)
         last_id = batch[-1][0]

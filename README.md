@@ -23,8 +23,9 @@ Postgres and the attachment tree without touching IMAP.
   or accounts reference them. Each message's `attachments` JSONB column
   records `[{"filename": "<original-name-from-this-email>", "sha256": "<hex>"}, …]`
   (a part with a Content-ID also carries `"content_id"`, which HTML bodies
-  reference via `cid:`, and an image embedded in the HTML body
-  carries `"embedded": true`), preserving the *per-email* filename so files can be restored with
+  reference via `cid:`, and an image of up to 1 MB embedded in the HTML
+  body carries `"embedded": true`), preserving the *per-email* filename so
+  files can be restored with
   the names they had when received.
 - Secrets (IMAP passwords, OAuth refresh tokens) live in the OS keyring by
   default — macOS Keychain on darwin, Secret Service (gnome-keyring / KWallet)
@@ -1158,13 +1159,17 @@ nothing walks the archive in ~0.2 s (warm), while a common one returns in
 ([#365](https://github.com/hherb/localmail/issues/365)) an image the HTML body
 shows through `<img src="cid:…">` (a logo, a signature image) does not count,
 so a message with nothing else has no attachments. A shown image over 1 MB
-still counts, since that is usually a photo a mail app placed in the body.
-Embedded parts are still stored, listed
-(`"embedded": true` on the entry) and downloadable, and `attachment_name`
-still finds them. A `cid:` reference in CSS or in a `background` attribute is
-not recognised and leaves the image counted, as does an HTML body over
-500,000 characters or 30,000 tags. Messages stored before the upgrade count as they did
-until `localmail backfill-embedded-attachments` has run.
+still counts, since that is usually a photo a mail app placed in the body, and
+so does anything that is not an image by its type or file name. An embedded
+image is listed with `"embedded": true` and is downloadable, and
+`attachment_name` still finds it. Only direct children of the mail's top-level
+part are stored: an image nested deeper (a `multipart/related` inside
+`multipart/alternative`) is neither listed nor counted
+([#484](https://github.com/hherb/localmail/issues/484)). A `cid:` reference in
+CSS or in a `background` attribute is not recognised and leaves the image
+counted, as does an unusually large HTML body (over 500,000 characters, 30,000
+tags or 20,000 distinct words). Messages stored before the upgrade count as
+they did until `localmail backfill-embedded-attachments` has run.
 An apostrophe or unclosed quote in `query` (`O'Brien`, `don't`) no longer
 swallows the filters: they are composed ahead of the query text, so no quote
 in the text can reach a folder, date or attachment filter. Such a query used
@@ -1664,7 +1669,7 @@ DSL operators: `from:`, `to:`, `subject:`, `label:`, `account:`, `folder:`,
 name),
 `lang:XX` (ISO 639-1 code; matches the `messages.body_lang` column populated
 per-message by `lingua-language-detector`), `has:attachment` and
-`has:no-attachment` (an image embedded in the HTML body is not an attachment;
+`has:no-attachment` (an image of up to 1 MB embedded in the HTML body is not an attachment;
 any other `has:` value is refused — a 400 over HTTP and
 MCP, a usage error with exit 2 on the CLI). Each operator
 may appear multiple times where it makes sense (e.g. multiple `lang:`

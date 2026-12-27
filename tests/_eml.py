@@ -158,3 +158,18 @@ def html_with_mixed_parts() -> bytes:
     msg.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf",
                        filename="report.pdf", cid="<pdf@x>")
     return msg.as_bytes()
+
+
+def html_related_logo_only() -> bytes:
+    """The usual shape of a mail with nothing but a logo: a top-level
+    ``multipart/related`` holding the HTML and the image."""
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Hello"
+    msg["Date"] = "Wed, 15 Jan 2025 09:30:00 +0000"
+    msg["Message-Id"] = "<logo-only@example.com>"
+    msg.set_content('<p>Hi</p><img src="cid:logo@x">', subtype="html")
+    msg.add_related(b"logo", maintype="image", subtype="png",
+                    filename="logo.png", cid="<logo@x>")
+    return msg.as_bytes()

@@ -4,13 +4,15 @@
 """The one "has attachments" rule, and its guard against malformed rows (#364)."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 import psycopg
 import pytest
 
+from localmail.embedded_images import is_embedded
 from localmail.search.arms import _filter_sql
-from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
+from localmail.search.attachment_presence import EMBEDDED_ENTRY_SQL, HAS_ATTACHMENT_SQL
 from localmail.search.query import SearchFilters
 
 _PDF = '[{"filename": "ticket.pdf", "sha256": "' + "ab" * 32 + '"}]'
@@ -92,3 +94,16 @@ def test_the_unguarded_expression_fails_on_the_malformed_row(db_conn) -> None:
         cur.execute("SELECT EXISTS (SELECT 1 FROM jsonb_array_elements(m.attachments))"
                     " FROM messages m")
     db_conn.rollback()
+
+
+@pytest.mark.parametrize("entry", [
+    {"embedded": True}, {"embedded": False}, {"embedded": 1},
+    {"embedded": "true"}, {"embedded": None}, {"embedded": {}}, {},
+    "embedded", ["embedded"], 7, None,
+])
+def test_sql_and_python_read_the_mark_alike(db_conn, entry) -> None:
+    """The SQL restates ``embedded_images.is_embedded``."""
+    with db_conn.cursor() as cur:
+        cur.execute(f"SELECT {EMBEDDED_ENTRY_SQL} FROM (SELECT %s::jsonb) AS e(att)",
+                    (json.dumps(entry),))
+        assert cur.fetchone() == (is_embedded(entry),)

@@ -18,7 +18,8 @@ brackets stripped (e.g. "image1@example"). Downstream HTML rendering uses it
 to rewrite `<img src="cid:…">` references to actual blob URLs so inline
 images render. Any part may carry one, whatever its disposition: many PDFs
 do. `embedded` marks an image the HTML body really shows, photo-sized ones
-excepted (see `embedded_images`); such a part does not count as an attachment in search.
+excepted (see `embedded_images`); such a part does not count as an attachment
+in search.
 
 The original `filename` is preserved per-message so files can be restored
 with the names they had when received. The bytes are deduplicated across all
@@ -34,7 +35,7 @@ from pathlib import Path
 import psycopg
 
 from .blob_temps import new_temp_path
-from .embedded_images import mark_embedded
+from .embedded_images import Blob, mark_embedded
 from .parser import ParsedMessage
 
 _UNSAFE = re.compile(r"[/\\\x00-\x1f\x7f]")
@@ -79,7 +80,7 @@ def write_attachments(
         return []
 
     rows: list[dict] = []
-    sizes: dict[str, int] = {}
+    blobs: dict[str, Blob] = {}
     with conn.cursor() as cur:
         for att in parsed.attachments:
             digest = hashlib.sha256(att.payload).digest()
@@ -123,6 +124,6 @@ def write_attachments(
             if att.content_id:
                 row["content_id"] = att.content_id
             rows.append(row)
-            sizes[sha_hex] = len(att.payload)
+            blobs[sha_hex] = Blob(len(att.payload), att.mime_type)
 
-    return mark_embedded(rows, parsed.body_html, sizes=sizes)
+    return mark_embedded(rows, parsed.body_html, blobs=blobs)

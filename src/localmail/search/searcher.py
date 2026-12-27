@@ -696,13 +696,15 @@ class Searcher:
 
         Entries have the ``GET /v1/messages/{id}`` shape: ``filename``,
         ``sha256``, ``content_type``, ``size`` (the last two ``None`` when no
-        blob row matches) and ``embedded``. A message with none maps to ``[]``. One query.
+        blob row matches) and ``embedded``. A message with none maps to ``[]``.
+        One query.
 
         Applies no ACL: the caller must pass only ids it may read — in
         practice a page of hits, which the search that produced them has
         already scoped. A malformed stored entry (the column has no CHECK)
-        keeps its position as an entry of ``None``s, not embedded, so entry *i* is still
-        ``/v1/messages/{id}/attachments/{i}``, rather than failing the page.
+        keeps its position as an entry of ``None``s, not embedded, so entry
+        *i* is still ``/v1/messages/{id}/attachments/{i}``, rather than
+        failing the page.
         """
         out: dict[int, list[dict[str, Any]]] = {mid: [] for mid in message_ids}
         if not message_ids:

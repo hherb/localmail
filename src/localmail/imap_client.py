@@ -36,8 +36,11 @@ TCP_KEEPALIVE_INTERVAL_S = 30
 def enable_tcp_keepalive(sock: socket.socket) -> None:
     """Probe an idle connection every `TCP_KEEPALIVE_IDLE_S` so the path keeps it."""
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    # Linux spells the idle option TCP_KEEPIDLE, macOS TCP_KEEPALIVE.
-    idle_option = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
+    # Linux spells the idle option TCP_KEEPIDLE, macOS TCP_KEEPALIVE. Both by
+    # `getattr`: typeshed declares each name only for its own platform, so a
+    # plain attribute fails mypy on the other one.
+    idle_option = (getattr(socket, "TCP_KEEPIDLE", None)
+                   or getattr(socket, "TCP_KEEPALIVE"))
     sock.setsockopt(socket.IPPROTO_TCP, idle_option, TCP_KEEPALIVE_IDLE_S)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, TCP_KEEPALIVE_INTERVAL_S)
 

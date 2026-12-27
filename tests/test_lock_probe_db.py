@@ -9,7 +9,11 @@ take 90 s longer than the rest: see ``tests/_lock_probe_db.py``.
 from __future__ import annotations
 
 import ast
+import contextlib
 import pathlib
+import threading
+import time
+from collections.abc import Iterator
 
 import psycopg
 import pytest
@@ -96,7 +100,8 @@ def test_a_connection_left_by_an_earlier_run_is_disconnected(
             ensure_probe_database(conn, database_name(lock_probe_dsn))
             others = conn.execute(
                 "SELECT count(*) FROM pg_stat_activity"
-                " WHERE datname = %s AND pid <> pg_backend_pid()",
+                " WHERE datname = %s AND pid <> pg_backend_pid()"
+                " AND backend_type = 'client backend'",
                 (database_name(lock_probe_dsn),)).fetchone()
         assert others == (0,), "it must wait until they are gone"
         fresh = acquire_exclusive(lock_probe_dsn, timeout_s=0.5, poll_interval_s=0.05)
@@ -105,6 +110,56 @@ def test_a_connection_left_by_an_earlier_run_is_disconnected(
             straggler.execute("SELECT 1")
     finally:
         straggler.close()
+
+
+@contextlib.contextmanager
+def _parallel_worker_in(dsn: str) -> Iterator[None]:
+    """A backend in ``dsn``'s database that is not a client's connection.
+
+    Autovacuum cannot be summoned, so a parallel worker stands in for its
+    worker: with ``debug_parallel_query`` on, the sleep runs in one. The
+    setting is new in Postgres 16; without it no worker starts and the
+    caller skips."""
+    leader = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
+    with contextlib.suppress(psycopg.Error):
+        leader.execute("SET debug_parallel_query = on")
+
+    def sleep() -> None:
+        with contextlib.suppress(psycopg.Error):
+            leader.execute("SELECT pg_sleep(30)")
+
+    thread = threading.Thread(target=sleep)
+    thread.start()
+    try:
+        yield
+    finally:
+        while thread.is_alive():
+            leader.cancel()
+            thread.join(0.05)
+        leader.close()
+
+
+def test_only_a_client_s_connection_counts_as_left_behind(lock_probe_dsn) -> None:
+    """An autovacuum worker visits every database, this one included. It
+    holds no advisory lock, and an ordinary role (no superuser, no
+    ``pg_signal_autovacuum_worker``) may not terminate one (Postgres:
+    "permission denied to terminate process"), so counting it among the
+    connections to disconnect would fail the fixture every lock test
+    depends on."""
+    name = database_name(lock_probe_dsn)
+    with _parallel_worker_in(lock_probe_dsn), _admin(lock_probe_dsn) as conn:
+        deadline = time.monotonic() + 5.0
+        while not conn.execute(
+                "SELECT 1 FROM pg_stat_activity"
+                " WHERE datname = %s AND backend_type = 'parallel worker'",
+                (name,)).fetchone():
+            if time.monotonic() > deadline:
+                pytest.skip("this cluster started no parallel worker")
+            time.sleep(0.02)
+        selected = conn.execute(
+            "SELECT DISTINCT backend_type " + _lock_probe_db._OTHER_BACKENDS_SQL,
+            (name,)).fetchall()
+    assert selected == [("client backend",)]
 
 
 class _NeverEmpty:

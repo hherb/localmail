@@ -8337,10 +8337,18 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
       setup**, and setup waits until it is gone: `DROP … WITH (FORCE)` used
       to see to that. A name over Postgres' 63 bytes is refused, since
       Postgres would cut it with only a NOTICE.
+    - **Only a client's connection counts** (`backend_type = 'client
+      backend'`; final review of #489). An autovacuum worker visiting the
+      probe holds no lock, and a role that is neither a superuser nor in
+      `pg_signal_autovacuum_worker` may not terminate one, so setup would
+      have failed for every lock test. Not reproduced: the DGX and CI roles
+      are superusers, and autovacuum cannot be summoned. Pinned with a
+      parallel worker standing in for it.
     - **Pinned by reading the syntax tree** of `_lock_probe_db.py` and
       `conftest.py` for a `DROP DATABASE` in any string that is not a
       docstring, plus the database's OID staying the same across a second
-      `ensure_probe_database`. Ten mutations, each caught.
+      `ensure_probe_database`. Ten mutations, each caught, and an
+      eleventh for the client-only rule.
     - **Anything that drops a scratch database after a test run pays the
       same checkpoint** (a shard runner, a mutation harness). Drop after the
       results are out, or in the background.

@@ -43,8 +43,11 @@ MAX_DATABASE_NAME_BYTES = 63
 _DISCONNECT_TIMEOUT_S = 5.0
 _DISCONNECT_POLL_S = 0.02
 
+#: Clients' connections only. An autovacuum worker in the database holds no
+#: advisory lock, and an ordinary role may not terminate one.
 _OTHER_BACKENDS_SQL = ("FROM pg_stat_activity"
-                       " WHERE datname = %s AND pid <> pg_backend_pid()")
+                       " WHERE datname = %s AND pid <> pg_backend_pid()"
+                       " AND backend_type = 'client backend'")
 
 
 def repointed(dsn: str, database: str) -> str:

@@ -1088,7 +1088,7 @@ model:
     "content_id": "<cid-without-brackets>", "embedded": true}, …]` —
   `content_id` is present on any part that has a Content-ID, which does
   **not** mean inline (many PDFs have one); `embedded` marks an image the HTML
-  body shows (#365), omitted otherwise. The original filename is preserved per-message so files can be
+  body shows, up to 1 MB (#365), omitted otherwise. The original filename is preserved per-message so files can be
   restored with the names they had when received; the bytes, mime type, size,
   and on-disk path live on the `attachment_blobs` row.
 
@@ -6996,14 +6996,14 @@ for the full design.
     it (#280's guard makes the same call).
   - **An image embedded in the HTML body is not an attachment (#365,
     `api_minor` 8).** A part is *embedded* iff the body shows it through
-    `<img src="cid:…">`: 2,560 of the 7,686 DGX messages with stored parts
-    hold nothing else (3,356 of 16,819 on the Mac, by the issue's count).
+    `<img src="cid:…">` and it is at most 1 MB: 2,511 of the 7,686 DGX messages
+    with stored parts hold nothing else (3,356 of 16,819 on the Mac, by the issue's count).
     - **Neither a `Content-ID` nor `Content-Disposition` decides it.** 2,033 of
       9,228 PDFs on the Mac carry an unreferenced Content-ID, and clients send
       shown images as `attachment` or with no disposition.
     - **One reading of a reference.** `sanitize.embedded_image_cids` runs the
-      sanitizer's own nh3 parse and `cid_reference`, so a part is embedded iff
-      the reading pane would show it. Unrecognised references (CSS `url()`,
+      sanitizer's own nh3 parse and `cid_reference`, so, size aside, a part
+      is embedded iff the reading pane would show it. Unrecognised references (CSS `url()`,
       `background=`, a percent-encoded id, an image inside a `<form>`) leave
       it counted: over-counting never hides a file.
     - **Decided in Python at write time, read as a flag in SQL.**
@@ -7017,8 +7017,13 @@ for the full design.
       uncapped few-MB mail could hold a worker for minutes. Past a cap nothing
       is embedded. Four DGX messages are past the length cap. The sanitizer
       itself is **not** capped: opening such a mail still costs that time.
-    - **An inline photo is embedded too.** 49 of the 2,560 hold an image over
-      1 MB. No size rule was added; `attachment_name:` still finds them.
+    - **A shown image over `MAX_EMBEDDED_IMAGE_BYTES` (1 MB) is an attachment**
+      (operator decision): it is usually a photo a mail app put in the body.
+      Of the 20 shown images over 2 MB on the DGX, 16 were JPEGs and 11 had a
+      camera's file name; between 300 KB and 1 MB almost none did. A photo
+      shrunk below the limit is still taken for decoration. An unknown size
+      counts. The limit is applied when the mark is stored, so changing it
+      needs a backfill run.
     - **Old rows need `localmail backfill-embedded-attachments` once** (5.7 s
       for 40k messages; restart the daemon first, or an old one keeps storing
       unmarked rows). Until then they count as before.

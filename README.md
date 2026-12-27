@@ -23,8 +23,8 @@ Postgres and the attachment tree without touching IMAP.
   or accounts reference them. Each message's `attachments` JSONB column
   records `[{"filename": "<original-name-from-this-email>", "sha256": "<hex>"}, …]`
   (a part with a Content-ID also carries `"content_id"`, which HTML bodies
-  reference via `cid:`, and an image the HTML body shows carries
-  `"embedded": true`), preserving the *per-email* filename so files can be restored with
+  reference via `cid:`, and an image embedded in the HTML body
+  carries `"embedded": true`), preserving the *per-email* filename so files can be restored with
   the names they had when received.
 - Secrets (IMAP passwords, OAuth refresh tokens) live in the OS keyring by
   default — macOS Keychain on darwin, Secret Service (gnome-keyring / KWallet)
@@ -853,7 +853,7 @@ older server would silently ignore or misread:
 | 5 | Attachment file names match the query; `attachment_filename` and `attachments` in `fields`; paging past a pool grow no longer repeats page 1 |
 | 6 | `filters.attachment_name` (DSL `attachment_name:`) and the `date_local` hit field |
 | 7 | The query's words match attachments' extracted text; `-word` excludes on it; a date-sorted hit found only through an attachment carries a snippet |
-| 8 | An image shown inside the HTML body no longer counts as an attachment (`has_attachment`, `has:attachment`, a hit's `has_attachments`); attachment entries carry `embedded` |
+| 8 | An image shown inside the HTML body (up to 1 MB) no longer counts as an attachment (`has_attachment`, `has:attachment`, a hit's `has_attachments`); attachment entries carry `embedded` |
 
 ### Giving another process access (API keys)
 
@@ -1157,8 +1157,9 @@ nothing walks the archive in ~0.2 s (warm), while a common one returns in
 *matched text* came from an attachment. Since `api_minor` 8
 ([#365](https://github.com/hherb/localmail/issues/365)) an image the HTML body
 shows through `<img src="cid:…">` (a logo, a signature image) does not count,
-so a message with nothing else has no attachments. That includes a photo a
-mail app placed inline. Such parts are still stored, listed
+so a message with nothing else has no attachments. A shown image over 1 MB
+still counts, since that is usually a photo a mail app placed in the body.
+Embedded parts are still stored, listed
 (`"embedded": true` on the entry) and downloadable, and `attachment_name`
 still finds them. A `cid:` reference in CSS or in a `background` attribute is
 not recognised and leaves the image counted, as does an HTML body over

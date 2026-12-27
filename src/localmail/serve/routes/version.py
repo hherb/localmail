@@ -51,7 +51,8 @@ API_MAJOR = 1
 # one. The request and response shapes are unchanged, and an older server
 # answers 200 without those matches, so this counter is the only way a
 # client can know a keyword search covered attachments. Reaches MCP too.
-# 8: an image shown inside the HTML body is no longer an attachment (#365):
+# 8: an image shown inside the HTML body is no longer an attachment, unless
+# it is photo-sized (`embedded_images.MAX_EMBEDDED_IMAGE_BYTES`) (#365):
 # `has_attachment`, `has:attachment` and a hit's `has_attachments` skip it, and
 # attachment entries carry `embedded`. An older server answers 200 and counts
 # it, with no `embedded` key. The filter reaches MCP too, as does `embedded`

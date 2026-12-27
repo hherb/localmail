@@ -243,7 +243,7 @@ def build_mcp_server(
         has_attachment: Annotated[bool | None, Field(description=(
             "True for only messages with attachments, False for only those "
             "without; omit to match either. Images embedded in the HTML body "
-            "(logos, signatures) do not count."))] = None,
+            "(logos, signatures) do not count, unless larger than 1 MB."))] = None,
         lang: Annotated[str | list[str] | None, Field(description=(
             'Restrict to a detected body language by ISO 639-1 code '
             '(e.g. "en", "de", "ja"); a list matches any of them.'))] = None,

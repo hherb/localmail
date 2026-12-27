@@ -17,8 +17,8 @@ Each attachment payload is stored exactly once on disk, at
 brackets stripped (e.g. "image1@example"). Downstream HTML rendering uses it
 to rewrite `<img src="cid:…">` references to actual blob URLs so inline
 images render. Any part may carry one, whatever its disposition: many PDFs
-do. `embedded` marks an image the HTML body really shows (see
-`embedded_images`); such a part does not count as an attachment in search.
+do. `embedded` marks an image the HTML body really shows, photo-sized ones
+excepted (see `embedded_images`); such a part does not count as an attachment in search.
 
 The original `filename` is preserved per-message so files can be restored
 with the names they had when received. The bytes are deduplicated across all
@@ -70,8 +70,8 @@ def write_attachments(
     `attachment_blobs` rows. Return the per-message entries ready for
     `messages.attachments` JSONB. Each entry has `filename` and `sha256`; a
     part with a Content-ID also carries `content_id` (sans angle brackets) so
-    HTML body `cid:` references can be rewritten on render, and an image the
-    body shows carries `embedded: true`.
+    HTML body `cid:` references can be rewritten on render, and an
+    embedded image carries `embedded: true`.
 
     The caller owns the surrounding transaction; this function does not commit.
     """
@@ -79,6 +79,7 @@ def write_attachments(
         return []
 
     rows: list[dict] = []
+    sizes: dict[str, int] = {}
     with conn.cursor() as cur:
         for att in parsed.attachments:
             digest = hashlib.sha256(att.payload).digest()
@@ -122,5 +123,6 @@ def write_attachments(
             if att.content_id:
                 row["content_id"] = att.content_id
             rows.append(row)
+            sizes[sha_hex] = len(att.payload)
 
-    return mark_embedded(rows, parsed.body_html)
+    return mark_embedded(rows, parsed.body_html, sizes=sizes)

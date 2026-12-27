@@ -155,3 +155,17 @@ def test_write_attachments_marks_only_images_the_body_shows(db_conn, tmp_path: P
     assert {r["filename"]: r.get("embedded") for r in rows} == {
         "logo.png": True, "paper.png": None, "report.pdf": None}
     assert all("embedded" in r for r in rows if r["filename"] == "logo.png")
+
+
+def test_write_attachments_leaves_a_shown_photo_unmarked(
+    db_conn, tmp_path: Path, monkeypatch,
+):
+    """Judged by the decoded payload's length."""
+    parsed = parse_message(_eml.html_with_mixed_parts())
+    logo = next(a for a in parsed.attachments if a.filename == "logo.png")
+    monkeypatch.setattr(
+        "localmail.embedded_images.MAX_EMBEDDED_IMAGE_BYTES", len(logo.payload))
+    assert write_attachments(db_conn, parsed, root=tmp_path)[0].get("embedded") is True
+    logo.payload += b"x"
+    assert "embedded" not in write_attachments(db_conn, parsed, root=tmp_path)[0]
+    db_conn.commit()

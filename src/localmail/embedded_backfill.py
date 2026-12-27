@@ -4,12 +4,14 @@
 """Mark embedded images on messages stored before #365.
 
 The rule (``embedded_images.mark_embedded``) needs only the stored
-``body_html`` and ``attachments``, so nothing is re-parsed or re-fetched. A
+``body_html``, ``attachments`` and blob sizes, so nothing is re-parsed or re-fetched. A
 command and not a migration because the rule is Python.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -38,6 +40,23 @@ class EmbeddedBackfill:
     only_embedded: int
 
 
+def _blob_sizes(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, int]:
+    """Decoded length per ``sha256`` (hex) the entries name. A malformed hash,
+    or one with no blob row, is absent."""
+    wanted: dict[bytes, str] = {}
+    for entry in entries:
+        sha = entry.get("sha256") if isinstance(entry, dict) else None
+        if not isinstance(sha, str):
+            continue
+        try:
+            wanted[bytes.fromhex(sha)] = sha
+        except ValueError:
+            continue
+    cur.execute("SELECT sha256, size_bytes FROM attachment_blobs WHERE sha256 = ANY(%s)",
+                (list(wanted),))
+    return {wanted[bytes(sha)]: size for sha, size in cur.fetchall()}
+
+
 def backfill_embedded(
     conn: psycopg.Connection, *, dry_run: bool,
 ) -> EmbeddedBackfill:
@@ -53,8 +72,9 @@ def backfill_embedded(
         with conn.cursor() as cur:
             cur.execute(_NEXT_BATCH_SQL, (last_id, BATCH_ROWS))
             batch = cur.fetchall()
+            sizes = _blob_sizes(cur, (e for _, entries, _ in batch for e in entries))
             for message_id, entries, body_html in batch:
-                marked = mark_embedded(entries, body_html)
+                marked = mark_embedded(entries, body_html, sizes=sizes)
                 scanned += 1
                 only_embedded += all(is_embedded(e) for e in marked)
                 if marked == entries:

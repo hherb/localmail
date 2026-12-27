@@ -1,22 +1,27 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-27 (session 108).** `main` is **`068f066`** (#481
-> merged: a stop ends a folder sync after its batch; a BYE keeps its reason).
+> **Status as of 2026-12-27 (session 109).** `main` is **`d1dbfc4`** (#483
+> merged: an image embedded in the HTML body is not an attachment).
 >
-> **One open PR: #483** on `fix/365-embedded-images`, based on `main` at
-> `068f066`: an image embedded in the HTML body no longer counts as an
-> attachment (#365), **and this handoff**. No migration, no config change, but
-> **a one-off backfill command** to run after the deploy.
+> **One open PR: #486** on `fix/484-nested-inline-images`, based on `main` at
+> `d1dbfc4`: images nested beside the HTML body are stored (#484), the GUI
+> keeps embedded images behind a toggle, `npm audit` is clean, **and this
+> handoff**. No migration, no config change, no `api_minor` change, but **a
+> one-off backfill command** to run after the deploy.
 >
-> **The DGX runs `068f066`** (you deployed it; checked). **The Mac does not**:
-> it still needs #476, #477, #478 and #481 together, and it is not reachable
-> from the DGX.
+> **The DGX runs `d1dbfc4`** (deployed this session; `api_minor` 8) and its
+> embedded-image backfill has run. **The Mac does not**: it still needs #476,
+> #477, #478, #481 and #483 together, and it is not reachable from the DGX.
 >
-> **Session 108 ran on the DGX**, in a worktree with its own venv.
+> **Session 109 ran on the DGX**, in a worktree with its own venv. **Every GUI
+> check runs there now**: Node and npm are installed, and you installed the
+> webkit/gtk libraries the Rust half needs. The GUI app itself was not
+> started (no display), so the toggle has not been seen in a running window.
 >
-> **Open issues: 22**, 21 once #483 is merged (#482 and #484 are new). **Open Dependabot
-> alerts: 4** (#71, #242, #243, #245), each left open for a reason recorded in
-> CLAUDE.md's December round. #242 (vite, dev server only) is rated critical.
+> **Open issues: 22**, 21 once #486 is merged (#485 is new). **Open Dependabot
+> alerts: 4** (#71, #242, #243, #245). #486 bumps vite past #242's range, so
+> expect 3 after the merge; the other three stay open for the reasons in
+> CLAUDE.md's December round.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
@@ -24,9 +29,8 @@
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing), and
-> `~/src/localmail-wt/embedded-images` on the DGX (this session's; remove it
-> once #483 is merged: `git worktree remove
-> ~/src/localmail-wt/embedded-images`).
+> `~/src/localmail-wt/nested-inline` on the DGX (this session's; remove it
+> once #486 is merged: `git worktree remove ~/src/localmail-wt/nested-inline`).
 
 ## Project context (1-minute version)
 
@@ -41,72 +45,102 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### #481's deploy on the DGX, checked
+### #483 deployed on the DGX, and its backfill run
 
-- Both services run `068f066`; the daemon's stop took about 1 s, with no
-  "still running" warning. #479 and #480 closed, and nothing else did.
+- Both services run `d1dbfc4`; the restart took 1.7 s with no warning.
+- `backfill-embedded-attachments`: the dry run and the real run both reported
+  2,604 of 7,686 messages, 2,506 with no other attachment, 4 too large to
+  check. A second run changed 0.
+- Messages that count as having attachments: 7,686 before, 5,180 after.
+  Three live searches (`has:attachment` by date and by rank,
+  `has:no-attachment`) returned no logo-only mail and consistent flags.
 
-### PR #483 on `fix/365-embedded-images`
+### PR #486 on `fix/484-nested-inline-images`
 
 | SHA | What |
 |---|---|
-| `a4be437` | #365: the rule, the filter, the wire field, the backfill, the docs |
-| `014da43` | a shown image over 1 MB still counts (your decision) |
-| the review commit | what the review found, below |
+| `f65f32e` | mypy passes on Linux (`imap_client.py`, both keepalive names by `getattr`) |
+| `00539dd` | #484: the rule, the parser, the backfill command, the docs |
+| `8aeb49b` | what the review found, below |
+| `73ee9ad` | `npm audit fix` in `gui/`, and jsdom 25 → 31 |
+| `54b32d5` | the GUI keeps embedded images behind a toggle |
 | others | this handoff |
 
-- **What changed:** an image the HTML body shows through `<img src="cid:…">` is
-  marked `"embedded": true` when the message is stored, and `has_attachment`,
-  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,506 of
-  7,686 matches held nothing else. A shown image over 1 MB still counts.
-  `embedded` is also on each attachment entry in the message detail and in the
-  search `attachments` field; `api_minor` 8.
-- **`localmail backfill-embedded-attachments [--dry-run]`** marks stored
-  messages. Until it runs they count as before.
-- **The review found one blocker, now fixed.** The HTML parse this PR runs when
-  mail arrives could use gigabytes for a small crafted mail (89 KB: 8.7 GB) and
-  abort the daemon, which would then fetch the same mail again. The first
-  version's caps did not stop it.
-- **Also fixed:** a PDF named in an `<img>` was marked as an image; of two
-  parts sharing a Content-ID both were marked; Ctrl-C was mostly swallowed
-  during the parse; bodies too large to check were not reported.
-- **Not fixed, needs your decision:** `serve` still parses such a mail without
-  a bound when someone opens it. Older than this PR. Not filed, because the
-  repository is public.
-- **Filed: #484.** Images in a nested `multipart/related` are never stored:
-  2,767 of the 5,297 DGX messages that show an image.
-- **Verification (DGX):** full suite 5,105 passed, 2 skipped; 29 mutations of
-  the first version and 16 of the review's changes, each caught; mypy only the
-  known `imap_client.py:40`. A read-only dry run on the live archive: 5.8 s,
-  2,604 messages to mark. The first version's backfill was rehearsed on a
-  copy; it has **not** written to a live archive.
+- **What changed:** the parser also stores each part beside the HTML body in
+  every `multipart/related` between the top level and the body. They come
+  after the mail's other parts, so no stored attachment changes its index.
+- **`localmail backfill-nested-attachments [--dry-run]`** does the same for
+  stored mail by re-reading `raw_bytes`. Until it runs, old messages are as
+  they were.
+- **Dry run on the live DGX archive** (three times, last with the final
+  code): 7,122 parts on 2,122 of 40,278 messages; 649 new blobs, 87,769,429
+  bytes; 22 messages newly counting as having attachments; about 2½ minutes.
+- **What it does not recover:** of 5,287 messages whose body shows a `cid:`
+  image, 753 still miss one. 726 name an image that is in no part of the
+  mail; 27 have it in a nested `multipart/mixed` (#485).
+- **The live dry run found one defect the tests had not:** 15 messages carry
+  a nameless nested PNG whose bytes the archive first met as `text/plain`,
+  and judged by the blob row they would have started counting as
+  attachments. Parts are now judged by their own type.
+- **The review reproduced four more, all fixed:** a nested part with an
+  unreadable `Content-Disposition` failed the whole message; an existing
+  entry could lose its `embedded` mark; a nested part identical to a
+  top-level one was never appended; the two backfills could overwrite each
+  other if run together (both now lock the rows they rewrite).
+- **Verification (DGX):** full suite 5,169 passed, 2 skipped; mypy no issues
+  in 178 files; 48 mutations, 47 caught (the survivor is an older type check
+  in `_html_part` that cannot change a result). The backfill has **not**
+  written to a live archive.
 
-### Codes next to punctuation: decided, left alone (#482)
+### Also in #486: the GUI and its dependencies
 
-- You chose to leave it. Measured: it would take only an expression index (no
-  table rewrite, about 3 s), but most codes missed today are phone-bill lines
-  and inline-image ids. The numbers and the cheap design are in #482.
+- **Embedded images in the attachment strip.** The strip lists the files; a
+  "Show N embedded images" button reveals the logos and signature images,
+  and it is collapsed again for each message. Against a `serve` older than
+  `api_minor` 8 everything is listed, as before.
+- **A mail that uses one image twice no longer breaks the strip.** Its two
+  entries share a hash, which the list used as its key; Svelte refuses a
+  duplicate key. The test for it failed before the change.
+- **`npm audit` reports 0 vulnerabilities** (4 before: vite's dev server,
+  rolldown, ws, and parse5 through jsdom). vite 8.3.4 → 8.4.6 and ws are
+  lock-only; jsdom is a major (25 → 31) and needed one test file changed.
+- **Verification (DGX):** vitest 554 passed, `npm run check` 0 errors,
+  `npm run build` succeeds, `cargo test --locked` 162 passed, clippy clean
+  with and without `--all-targets`; 11 mutations of the GUI change, each
+  caught. **Not done:** the app was never started, so the toggle was checked
+  in jsdom only.
+
+### Filed: #485
+
+- A mail attached to a mail, and a multipart nested in `multipart/mixed`, are
+  each stored as one attachment of zero bytes. 264 DGX messages; the
+  containers hold 149 MB that no attachment entry leads to. Not fixed.
 
 ## What's next
 
-### 1. **Merge #483** (yours), deploy the DGX, run the backfill
+### 1. **Merge #486** (yours), deploy the DGX, run the backfill
 - After the deploy commands below (they restart the daemon, which must come
   first):
-  `~/.local/bin/uv run localmail backfill-embedded-attachments --dry-run`, then
+  `~/.local/bin/uv run localmail backfill-nested-attachments --dry-run`, then
   without `--dry-run`.
-- **Acceptance:** `gh pr checks 483` pass; #365 closed and nothing else;
-  `/v1/version` shows `api_minor` 8 and the merge SHA; the dry run reports about
-  2,604 of 7,690 messages, about 2,506 with no other attachment, and 4 too
-  large to check; a second real
-  run reports 0; a `has_attachment` search no longer lists logo-only mail.
+- **Acceptance:** `gh pr checks 486` pass; #484 closed and nothing else;
+  `/v1/version` shows the merge SHA; the dry run reports about 7,122 parts on
+  2,122 messages, 649 new blobs (87.8 MB) and 22 messages newly counting; the
+  real run reports the same; a second real run stores 0 parts; no
+  `could not be parsed` line; a newsletter that showed broken images opens
+  with them in the message view.
+- Afterwards the extract worker marks the ~649 new image blobs as skipped;
+  `search-status` shows `blobs_claimable` rise and fall back.
 
-### 2. **Deploy the Mac** (#476, #477, #478, #481, and #483 once merged)
+### 2. **Deploy the Mac** (#476, #477, #478, #481, #483, and #486 once merged)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
-  this one), `init-db`, start the daemon, restart serve, then the backfill
-  from item 1 (the issue counted 3,356 of 16,819 with no other
-  attachment, before the 1 MB limit; a very different number needs explaining).
+  this one), `init-db`, start the daemon, restart serve, then
+  `backfill-embedded-attachments` (#365's issue counted 3,356 of 16,819 with
+  no other attachment, before the 1 MB limit; a very different number needs
+  explaining) and `backfill-nested-attachments` (item 1; expect roughly three
+  times the DGX's numbers and 8 minutes). Dry-run each first.
 - **Acceptance:** `/v1/version` reports `api_minor` 8; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -116,20 +150,19 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   0. Also run `tests/acceptance/run_attachment_eval.py --queries
   tests/fixtures/attachment_queries.json` (ocrmac has not read its new scanned
   fixture).
-- **`npm audit fix` in `gui/`** for #242 (vite dev server): `npm audit` clean,
-  `npm test -- --run` and `npm run check` pass, lock-only diff.
+- **Check the Mac's Node before `npm test`:** jsdom 31 needs Node 22.22.2+,
+  24.15+ or 26+ (`node --version`). `npm ci` first; the lock changed.
 - **Was mail lost to the renumbering bug #481 fixed?** `grep "uidvalidity
   changed"` in the Mac's daemon logs. The DGX journal has none. For a folder it
   names, set `mailboxes.uidnext` to 1 with the daemon stopped and sync.
 
-### 3. **Show `embedded` in the GUI** (small; needs the Mac for npm)
-- The message view's attachment list still shows logos, because the Rust
-  `MessageAttachment` struct drops the new field. Add it with
-  `#[serde(default)]` and list embedded images apart, or hide them behind a
-  toggle.
-- **Acceptance:** a mail with a logo and a PDF lists the PDF first and the logo
-  as embedded; an older `serve` without the field still works; vitest, `npm run
-  check` and the cargo tests pass.
+### 3. **Look at the embedded-images toggle in the running GUI** (Mac, 5 minutes)
+- Open a mail with a logo in its body and a real attachment (step 10 of the
+  manual QA script in `gui/README.md`).
+- **Acceptance:** only the attachment is listed; "Show 1 embedded image"
+  reveals the logo with working Preview and Download; "Hide" removes it;
+  another message opens collapsed; a mail with only logos shows just the
+  button.
 
 ### 4. **Re-authorise `hherb-dmc`** (yours, browser; carried)
 - **Acceptance:** no new `crashed for hherb-dmc` in `daemon.err.log` after
@@ -138,15 +171,21 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   looked at; check the traceback before assuming it is the same cause.
 
 ### 5. **Other candidates**
-- **#484** (store nested inline images; needs a re-parse of old mail).
+- **#485** (attached mails and nested `mixed` parts are stored empty; needs a
+  decision on entry order, then a re-parse like #484's).
 - **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
   in CI?), #363, #459, #482.
 - `HttpError::from_reqwest` still uses bare `is_timeout()` (carried).
-- `mypy` reports one error **on Linux only**: `imap_client.py:40`,
-  `socket.TCP_KEEPALIVE` (a macOS-only name in typeshed). One `getattr` fixes it.
+- **One test shard is always slow** (99–132 s against 30–45 s for the rest).
+  Not the docling files: alone they take 14 s. The shard takes 40 s when run
+  by itself, 14 s of it the teardown of
+  `test_version_startup_report.py::test_a_startup_path_reports_before_its_config_gate[run]`.
+  Cause not found.
 - **Tell kastellan** (yours; carried): problem+json 400s on `/v1/search`,
   `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5 to 8
-  features (8: `has_attachment` skips embedded images, #365), #373 (`'` is literal), #378.
+  features (8: `has_attachment` skips embedded images, #365), #373 (`'` is
+  literal), #378. After #486's backfill a message's `attachments` list grows
+  at the end; existing indexes do not move.
 - **From #475** (none filed): the `-word` exclusion's array is computed once
   per arm; the Postgres container runs at defaults (`shared_buffers` 128 MB,
   `jit` on, 64 MB `/dev/shm`), yours to decide; docling-parse 7.24.1 raises
@@ -179,15 +218,26 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 ## Rulings made this session
 
 Yours:
-1. **Codes next to punctuation: leave it** (#482).
-2. **#365 was the issue to build.**
-3. **Photos in the body still count as attachments.** Done as a 1 MB limit
-   (`embedded_images.MAX_EMBEDDED_IMAGE_BYTES`).
+1. **#484 was the issue to build.**
+2. **Do both in this PR:** `npm audit fix`, and show `embedded` in the GUI.
 
 Mine, made while building:
-1. The limit is **1 MB**, and an image of unknown size counts.
-2. The caps are **constants**, not config keys. Past them, images count.
-3. The mark is recomputed on every backfill run, so a stale one is dropped.
+1. Nested parts are stored **after** the mail's other parts, and the
+   `{attachments only}` placeholder still reads the top-level parts alone, so
+   a backfilled message and a new one are stored alike.
+2. Only a `multipart/related` on the way to the HTML body is read. A part in
+   a nested `multipart/mixed` is #485's.
+3. A part whose file name the stdlib cannot read is stored as `attachment`.
+   This also applies to a top-level part of a `multipart/related` mail, which
+   used to fail the message.
+4. Both backfill commands lock the rows they rewrite; a dry run locks nothing.
+5. Embedded images are hidden behind a toggle, not listed in a second group,
+   and the toggle closes when another message is opened.
+6. jsdom went to 31 (a major) because `npm audit fix` cannot clear the parse5
+   advisory without it.
+
+Carried from session 108 (yours): codes next to punctuation are left alone
+(#482); photos in the body still count as attachments (1 MB limit).
 
 **Deferred from #477's review** (minor; not fixed, not filed):
 - Arm 5 does not skip an alternative with no required term (`invoice OR
@@ -213,6 +263,27 @@ Mine, made while building:
 ## Open decisions & risks
 
 In this list #477 is merged; on the Mac it is not deployed yet.
+
+0000000a. **`serve` parses a hostile mail's HTML without a bound when someone
+          opens it** (carried from 108, needs your decision; not filed
+          because the repository is public). #483 bounded the parse that
+          runs when mail arrives, not this one.
+0000000b. **The GUI toggle was tested in jsdom, not in a window** (item 3).
+          Its styling in particular is unseen. A GUI built before #486
+          still lists every logo, more of them once the backfill has run.
+0000000b2. **jsdom 31 raises the Node floor for the GUI tests** to 22.22.2
+          (or 24.15, or 26). CI's Node 22 and the DGX's 22.24.0 pass. The
+          Mac's version was not checked.
+0000000c. **Four DGX messages newly count as having attachments through a
+          PNG sent as `application/octet-stream` with no file name** (#486).
+          The #365 rule reads type and name, never the bytes. Reading the
+          first bytes would mark them; not done.
+0000000d. **A nameless part is stored as `attachment`**, so after #486's
+          backfill 313 more DGX messages match the one-word query
+          `attachment` through the file-name index (184 did before).
+0000000e. **#486's backfill has only been dry-run on a live archive.** A real
+          run was exercised against test databases. It appends to
+          `messages.attachments` and adds blobs; it removes nothing.
 
 000000. **A photo shrunk below 1 MB is still taken for decoration (#483).**
         On the DGX 181 messages with nothing else hold a shown image between
@@ -298,7 +369,7 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 8. **Always sync with `--extra mcp --extra extraction`.** On the DGX use
    `~/.local/bin/uv`. `uv sync --dry-run` is not read-only.
 9. **No ROADMAP.md.** That `/nextsession` step is a no-op.
-10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104, 0.5–3 in 105, 1–2.5 in 107 and 1–5 in 108**
+10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104, 0.5–3 in 105, 1–2.5 in 107, 1–5 in 108 and 0.6–2 in 109**
     (drugref and consensus pytest runs, not localmail). Check `uptime` before trusting any timing.
 
 ## Exact commands to resume
@@ -309,7 +380,7 @@ git fetch --prune origin                 # ALWAYS first
 git switch main && git pull --ff-only
 git log --oneline -1 origin/main         # THE authority
 gh pr list --state all --limit 4
-gh pr checks 483
+gh pr checks 486
 gh api 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' --jq '.[].number'
 gh issue list --limit 200 --json number --jq length
 
@@ -330,25 +401,29 @@ git -C ~/src/localmail fetch --prune origin
 git -C ~/src/localmail worktree add ~/src/localmail-wt/<name> -b <branch> origin/main
 cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --frozen --extra mcp --extra extraction
 ~/.local/bin/uv tool run uv@latest lock -P <package>     # never lock with 0.11.32
-# The DGX has no Node and no webkit/gtk dev libraries: no npm, no GUI build.
+# The DGX has Node 22.24.0 and npm 10.9.9 since session 109 (official arm64
+# build under ~/.local/share/node, linked into ~/.local/bin), and the
+# webkit/gtk dev libraries. In a worktree:
+#   cd gui && npm ci && npm run check && npm test -- --run
+#   cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings
+# The first cargo build there takes about 40 s. The app itself needs a display.
 # The test database is localmail_test in the localmail-pg container (port 5532).
 
 # Load before trusting any timing; no other LOCALMAIL pytest may be running.
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #483: 5070 passed, 2 skipped (session 108); Mac 4784 (session 102)
-# Faster (2:17 on the DGX with 8; one shard took 132 s, the rest under 55. The same
-# files took 52 s in all when split four ways, so give the docling test files,
-# the likely cause, a process of their own):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #486: 5169 passed, 2 skipped (session 109); Mac 4784 (session 102)
+# Faster (2:10 on the DGX with 8; one shard takes ~2 min whatever is in the
+# others, see "Other candidates"):
 # split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N; drop them afterwards). Never two on one.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 176 files
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (178 files, with #486)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
-cd gui && npm test -- --run && npm run check   # 540, session 99
-cd gui/src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings   # 159, session 103
+cd gui && npm ci && npm test -- --run && npm run check && npm audit   # with #486: 554 passed, 0 errors, 0 vulnerabilities (DGX, session 109)
+cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings   # with #486: 162 (DGX, session 109)
 ```
 
 The latest migration on `main` is **`0040_attachment_chunks_fts.sql`**; the

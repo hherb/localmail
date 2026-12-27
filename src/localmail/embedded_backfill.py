@@ -23,11 +23,21 @@ from localmail.embedded_images import Blob, cid_map, is_embedded, mark_embedded
 #: (1.3 MB at most on the DGX).
 BATCH_ROWS = 200
 
+#: Appended to a batch read whose rows are about to be rewritten. This and
+#: ``nested_backfill`` each read ``attachments`` and write the whole column
+#: back, so without it two of them running together could each undo the
+#: other. ``NO KEY``: the lock an ``UPDATE`` of this column takes anyway, which
+#: lets a new ``message_labels`` row's foreign-key check through. Both read in
+#: ``id`` order, so they queue behind each other and cannot deadlock.
+LOCK_ROWS_SQL = " FOR NO KEY UPDATE"
+
+#: ``{lock}`` is ``LOCK_ROWS_SQL`` in a real run and empty in a dry one, which
+#: writes nothing and must not hold anything up.
 _NEXT_BATCH_SQL = """
 SELECT id, attachments, body_html FROM messages
 WHERE id > %s
   AND jsonb_typeof(attachments) = 'array' AND attachments <> '[]'::jsonb
-ORDER BY id LIMIT %s
+ORDER BY id LIMIT %s{lock}
 """
 
 
@@ -44,7 +54,7 @@ class EmbeddedBackfill:
     too_large: int
 
 
-def _blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
+def stored_blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
     """The blob rows the entries name, by lower-case hex. A malformed hash, or
     one with no blob row, is absent."""
     wanted: set[bytes] = set()
@@ -71,12 +81,13 @@ def backfill_embedded(
     it runs are marked by the writer, once the daemon runs this version.
     """
     scanned = changed = only_embedded = too_large = 0
+    next_batch = _NEXT_BATCH_SQL.format(lock="" if dry_run else LOCK_ROWS_SQL)
     last_id = 0
     while True:
         with conn.cursor() as cur:
-            cur.execute(_NEXT_BATCH_SQL, (last_id, BATCH_ROWS))
+            cur.execute(next_batch, (last_id, BATCH_ROWS))
             batch = cur.fetchall()
-            blobs = _blobs(cur, (e for _, entries, _ in batch for e in entries))
+            blobs = stored_blobs(cur, (e for _, entries, _ in batch for e in entries))
             for message_id, entries, body_html in batch:
                 marked = mark_embedded(entries, body_html, blobs=blobs)
                 scanned += 1

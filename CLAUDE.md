@@ -160,6 +160,7 @@ uv run localmail extract-backfill              # one-shot extraction backfill fo
 uv run localmail lang-backfill [--retry-declined] [--relabel [--yes]]  # one-shot body_lang detection
 uv run localmail backfill-internal-date [--account N] [--refetch]  # IMAP INTERNALDATE: NULL rows, or all (#415 repair)
 uv run localmail backfill-embedded-attachments [--dry-run]  # mark images shown in the HTML body on old rows (#365)
+uv run localmail backfill-nested-attachments [--dry-run]  # store images nested beside the HTML body on old rows (#484)
 uv run localmail list-failed-extractions [--limit K]   # show blobs extraction skipped
 uv run localmail retry-failed-extractions      # re-attempt every failed extraction
 uv run localmail list-failed-fetches [--account N] [--limit K]   # UIDs whose BODY[] sync gave up on
@@ -887,6 +888,9 @@ src/localmail/
   embedded_images.py # pure: mark_embedded / is_embedded — an image the HTML
                     #   body shows is not an attachment (#365)
   embedded_backfill.py # the same mark for rows stored before #365
+  related_parts.py  # pure: nested_related_parts — the parts beside the HTML
+                    #   body in a multipart/related below the top level (#484)
+  nested_backfill.py # appends those parts to rows stored before #484
   blob_temps.py     # writer temp naming (new_temp_path) + its collector (sweep_blob_temps) (#237)
   fetch_retry.py    # bounded BODY[] hold (#222A) + give-up tombstones/rewind planner (#239)
   uids.py           # pure UID arithmetic: archive allocation, checkpoint clamp,
@@ -3364,8 +3368,30 @@ exactly `pypdf` 6.21.4 → 7.4.2, `filelock` 4.2.4 → 4.7.0 and `sqlparse`
   - **#245 (Pillow <= 13.0.0)** has no fixed release. It needs `ImageMath`
     division on a crafted TIFF; `grep -rn ImageMath src/` is empty.
   - **#242 (vite, dev server)** needs `npm audit fix`; the DGX has no Node.
+    (**Done in #486**, see the npm round below; the DGX has Node since.)
   - **#115 and #198–#200 (rustls) are open again** although the lock still
     holds 0.23.46 and they were dismissed in November. Stale; not chased.
+
+**The npm round in #486 (Dependabot #242) cleared `npm audit` in `gui/`, and
+one of its three bumps is a major.**
+
+- **`npm audit fix`, lock only:** vite 8.3.4 → 8.4.6 (the network-exposed dev
+  server, rated critical; dev-server only) with rolldown 1.2.14 → 1.6.0, and
+  ws 8.21.0 → 8.23.4.
+- **`jsdom ^31.3.0`** (was `^25`), for parse5 8.1.1. `npm audit fix` will not
+  cross a major, so this one is declared. It is the vitest environment and
+  never ships.
+  - **jsdom 31 has its own `URL.createObjectURL`, and it refuses the Blob the
+    components build.** Under vitest the `Blob` global is Node's, and jsdom's
+    function accepts only its own (`Cannot read properties of undefined
+    (reading '_buffer')`). `AttachmentPreviewModal.test.ts` stubbed it only
+    when missing, so four tests failed; it stubs it always now.
+  - **It needs Node `^22.22.2`, `^24.15.0` or `>=26`.** CI installs 22; check
+    the Mac's Node before running the GUI tests there.
+- **The DGX can run every GUI check since this round:** Node 22.24.0 under
+  `~/.local`, and the webkit/gtk development libraries. `npm run check`,
+  `npm test`, `cargo test --locked` and `cargo clippy --all-targets` all run
+  there.
 
 **Acceptance eval harness**: `tests/acceptance/run_recall_eval.py` seeds the
 synthetic multilingual corpus, runs the embed worker, and reports recall@K +
@@ -7000,9 +7026,11 @@ for the full design.
     it through `<img src="cid:…">`, and it is at most 1 MB: 2,506 of the 7,686
     DGX messages with stored parts hold nothing else (3,356 of 16,819 on the
     Mac by the issue's count, which knew no size limit).
-    - **Only stored parts reach the rule (#484).** `iter_attachments()` walks
-      the top-level part's direct children, so an image in a `related` nested
-      in `alternative` or `mixed` is not stored, listed or shown at all.
+    - **Only stored parts reach the rule, and since #484 the nested ones are
+      stored** (see "Parts beside the HTML body" below). Until then
+      `iter_attachments()`, which walks the top-level part's direct children,
+      was all the parser read, so an image in a `related` nested in
+      `alternative` or `mixed` was not stored, listed or shown at all.
     - **Neither a `Content-ID` nor `Content-Disposition` decides it.** 2,033 of
       9,228 PDFs on the Mac carry an unreferenced Content-ID, and clients send
       shown images as `attachment` or with no disposition.
@@ -7050,8 +7078,79 @@ for the full design.
     - **Old rows need `localmail backfill-embedded-attachments` once** (about
       6 s for 40k messages; restart the daemon first, or an old one keeps
       storing unmarked rows). Until then they count as before.
-    - **The GUI ignores `embedded`** (its Rust struct drops it), so its
-      attachment strip still lists logos.
+    - **The GUI keeps embedded images behind a toggle** (#486; it used to
+      ignore `embedded`, its Rust struct dropping the field). The pure
+      `gui/src/lib/attachment_groups.ts::groupAttachments` splits the list
+      (only a literal `true` is embedded, so an older `serve` lists
+      everything, as before), and `AttachmentsStrip` shows the files plus a
+      "Show N embedded images" button, collapsed again for each message.
+      - **Rows are keyed on the entry's position, not its `sha256`.** A mail
+        that uses one image twice has two entries with one hash, and Svelte
+        refuses a duplicate key; #484 makes that shape common.
+      - **The Rust field is `#[serde(default)]` and is serialised**, pinned
+        in `commands/messages.rs`: every frontend test mocks the Tauri
+        command, so a dropped field passes vitest (#278's shape).
+  - **Parts beside the HTML body in a nested `multipart/related` are stored
+    (#484).** The pure
+    [src/localmail/related_parts.py](src/localmail/related_parts.py)`::nested_related_parts`
+    returns, for every `related` between the top level and the HTML body, each
+    part but its root (the stdlib's `iter_attachments()` on that container,
+    so `start` is honoured). By a dry run on the DGX, 2,122 of 40,278
+    messages gain 7,122 parts: 649 new blobs, 88 MB.
+    - **Nested parts come last, and nothing else about the message changes.**
+      Entries are addressed by position (slice D), and the backfill for old
+      mail can only append, so the parser appends too. For the same reason
+      the `{attachments only}` placeholder still reads the top-level parts
+      alone: a new message and a backfilled one must be stored alike. Pinned
+      by `test_an_old_message_ends_up_stored_exactly_as_a_new_one`.
+    - **Only a `related` on the way to the body, and only its leaves.** A
+      part in a nested `mixed` is not this rule's (see #485), an attached
+      mail is never entered, and the top level is skipped because the stdlib
+      already yields it.
+    - **A part whose file name the stdlib cannot read is stored nameless**
+      (`parser._filename`, review of #486). `Content-Disposition: inline;
+      filename*` raises `IndexError` out of `get_filename()` on 3.13. Nothing
+      read a nested part's headers before, so unguarded such a mail would
+      fail if it arrived after the upgrade and stay stored if it arrived
+      before. Pinned at the seam, like #314's guard. The walk is iterative: it enters branches the
+      stdlib's body search does not.
+    - **Measured against the 5,287 DGX messages whose body shows a `cid:`
+      image:** 2,761 missed at least one before, 753 after. Of those, 726
+      name an image that is in no part of the mail (replies quoting a
+      stripped image), and 27 are #485's.
+    - **`localmail backfill-nested-attachments [--dry-run]`**
+      ([src/localmail/nested_backfill.py](src/localmail/nested_backfill.py))
+      re-reads every message's `raw_bytes` (about 2½ min on the DGX, one
+      mail at a time in binary), stores the missing parts through the
+      writer's own `entry_for`/`store_blob`, appends them and recomputes the
+      `embedded` mark on that message. A mail the parser now raises on is
+      logged, counted and left alone.
+    - **`entries_to_append` counts, and takes the top-level parts off
+      first.** Entries are compared on `(filename, sha256, content_id)` as a
+      multiset, which makes a re-run a no-op. A stored entry is matched to a
+      top-level part before it can stand for a nested one, so a nested part
+      with an identical twin at the top level is still appended (review; the
+      first cut took the twin as "stored already").
+    - **Every part of the mail is judged by its own MIME type, not the blob
+      row's**, exactly the map `write_attachments` hands `mark_embedded`. The
+      row keeps the type of whichever mail brought the bytes first; 15 DGX
+      messages carry a nameless nested PNG first stored as `text/plain`, and
+      by the row they would have started counting as attachments (found by
+      the live dry run, not by a test). The first fix covered nested parts
+      only, so an existing top-level entry could still lose the mark the
+      writer gave it (review).
+    - **Both backfills lock the rows they rewrite** (`embedded_backfill.
+      LOCK_ROWS_SQL`, `FOR NO KEY UPDATE` on the batch read; not in a dry
+      run). Each reads `attachments` and writes the whole column back, so
+      run together either could undo the other. Pinned from a second
+      connection with `NOWAIT`.
+    - **22 DGX messages newly count as having attachments**: 12 through a
+      shown image over 1 MB, 6 through an image the body does not show, 4
+      through a PNG sent as `application/octet-stream` with no file name
+      (the #365 rule reads type and name, never the bytes).
+    - **A nameless part is stored as `attachment`** (the top-level rule,
+      unchanged), so 313 more DGX messages match the one-word query
+      `attachment` through the file-name index (184 did before).
   - **`false`:** `has_attachment: false` compiles to the DSL
     `has:no-attachment`. Any other `has:` value, and the contradictory pair,
     raise `QueryParseError`. An unknown value used to vanish from the query,
@@ -7790,6 +7889,9 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
   Like `search_paging.ts`, **no rule there inspects the query** — the server
   decides "textless" only after lifting filter operators out, so reproducing
   `parse_query` in the client is the thing both files exist to avoid.
+  `lib/attachment_groups.ts` (`groupAttachments`/`embeddedToggleLabel`) is
+  the fifth: which attachment entries are files and which are images the
+  body shows (#365, #486).
 - **The snippet is rendered as text; there is no `{@html}` sink on it
   (#391).** `MessageListRow` used to render `{@html sanitizeSnippet(snippet)}`
   — an allowlist restoring bare `<mark>`/`</mark>` through an otherwise-total

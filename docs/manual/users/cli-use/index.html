@@ -324,6 +324,15 @@ localmail retry-failed-fetches --forget     # accept the loss, drop the records<
           Restart the daemon on the new version first. Safe to re-run.</td>
       </tr>
       <tr>
+        <td><code>localmail backfill-nested-attachments
+          [--dry-run]</code></td>
+        <td>Needed once after upgrading: stores the pictures inside the body
+          of messages you already have that older versions left out, so the
+          message view can show them. It re-reads every stored message, so it
+          takes a few minutes. Restart the daemon on the new version first.
+          Safe to re-run.</td>
+      </tr>
+      <tr>
         <td><code>localmail estimate-upgrade</code></td>
         <td>Before upgrading a large existing archive, estimate how long the
           slow schema migrations will lock the database.</td>

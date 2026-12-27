@@ -173,3 +173,63 @@ def html_related_logo_only() -> bytes:
     msg.add_related(b"logo", maintype="image", subtype="png",
                     filename="logo.png", cid="<logo@x>")
     return msg.as_bytes()
+
+
+#: Not the bytes of `html_related_logo_only`'s logo, so a test can tell
+#: whether this one is stored.
+NESTED_LOGO_BYTES = b"nested-logo"
+
+
+def html_nested_related(
+    *, with_pdf: bool = False, with_text: bool = True,
+    logo_name: str | None = "logo.png", second_logo: bool = False,
+    also_top_level: bool = False,
+) -> bytes:
+    """A logo in a ``multipart/related`` *below* the top level (#484), the
+    shape most mail clients send:
+
+    - default: ``alternative[text, related[html, logo.png]]``
+    - ``with_pdf``: ``mixed[alternative[text, related[html, logo.png]], pdf]``
+    - ``with_text=False``: the ``alternative`` and its plain part are left
+      out, so the HTML is the only body.
+    - ``logo_name=None``: the logo has no file name, only its type and
+      Content-ID, as most inline images do.
+    - ``second_logo``: a second image, ``second.png``, follows the logo in
+      the ``related`` and in the body.
+    - ``also_top_level``: the logo is attached once more at the top level,
+      with the same bytes, name and Content-ID.
+
+    The stdlib's ``iter_attachments()`` yields the PDF and never the logo.
+    """
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Nested"
+    msg["Date"] = "Wed, 15 Jan 2025 09:30:00 +0000"
+    msg["Message-Id"] = (
+        f"<nested-{int(with_pdf)}{int(with_text)}{int(logo_name is None)}"
+        f"{int(second_logo)}{int(also_top_level)}@example.com>")
+    html = '<p>Hi</p><img src="cid:logo@x">'
+    if second_logo:
+        html += '<img src="cid:second@x">'
+    if with_text:
+        msg.set_content("plain text fallback")
+        msg.add_alternative(html, subtype="html")
+        related = msg.get_payload()[1]
+    else:
+        msg.make_mixed()
+        related = EmailMessage()
+        related.set_content(html, subtype="html")
+        msg.attach(related)
+    related.add_related(NESTED_LOGO_BYTES, maintype="image", subtype="png",
+                        filename=logo_name, cid="<logo@x>")
+    if second_logo:
+        related.add_related(b"second-logo", maintype="image", subtype="png",
+                            filename="second.png", cid="<second@x>")
+    if also_top_level:
+        msg.add_attachment(NESTED_LOGO_BYTES, maintype="image", subtype="png",
+                           filename=logo_name, cid="<logo@x>")
+    if with_pdf:
+        msg.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf",
+                           filename="invoice.pdf")
+    return msg.as_bytes()

@@ -180,3 +180,16 @@ def test_write_attachments_marks_a_logo_whose_bytes_are_already_stored(
     assert write_attachments(db_conn, parsed, root=tmp_path) == first
     assert first[0].get("embedded") is True
     db_conn.commit()
+
+
+def test_write_attachments_stores_a_nested_logo_and_marks_it(
+    db_conn, tmp_path: Path,
+):
+    """#484: the image beside the HTML in a nested ``multipart/related`` is
+    stored after the real attachment, and is not one itself (#365)."""
+    rows = write_attachments(
+        db_conn, parse_message(_eml.html_nested_related(with_pdf=True)), root=tmp_path)
+    db_conn.commit()
+    assert [(r["filename"], r.get("content_id"), r.get("embedded")) for r in rows] == [
+        ("invoice.pdf", None, None), ("logo.png", "logo@x", True)]
+    assert blob_path(tmp_path, rows[1]["sha256"]).read_bytes() == _eml.NESTED_LOGO_BYTES

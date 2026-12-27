@@ -68,6 +68,10 @@ export interface MessageDetailAccount {
 export interface MessageAttachment {
   filename: string | null;
   sha256: string | null;
+  // True for an image the HTML body shows (a logo, a signature image), which
+  // the server does not count as an attachment (api_minor 8). False for a
+  // file, and for everything from an older `serve`, which does not send it.
+  embedded: boolean;
 }
 
 export interface MatchedChunk {

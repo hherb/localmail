@@ -35,6 +35,7 @@ DSN_CONSUMING_COMMANDS = [
     "embed-backfill",
     "lang-backfill",
     "backfill-embedded-attachments",
+    "backfill-nested-attachments",
     "search-status",
     "estimate-upgrade",
     "list-failed-embeddings",

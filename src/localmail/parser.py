@@ -17,6 +17,7 @@ from typing import Any
 from localmail.date_header import date_sent_instant
 from localmail.header_block import entries_from_message, group_entries
 from localmail.pgtext import strip_nuls, strip_nuls_all
+from localmail.related_parts import nested_related_parts
 
 
 @dataclass
@@ -29,6 +30,11 @@ class Attachment:
     # one, so it does not mean "inline" (see `embedded_images`). Used
     # downstream to rewrite `<img src="cid:…">` to the actual blob URL.
     content_id: str | None = None
+    # True for a part found beside the HTML body in a `multipart/related`
+    # below the top level (#484, see `related_parts`). Such parts come last
+    # in `ParsedMessage.attachments`, and `nested_backfill` appends exactly
+    # these to a message stored before #484.
+    nested: bool = False
 
 
 @dataclass
@@ -149,22 +155,28 @@ def _decode_part_text(part: MIMEPart[Any, Any]) -> str | None:
     return content
 
 
-def _bodies(msg: EmailMessage) -> tuple[str | None, str | None]:
+def _html_part(msg: EmailMessage) -> MIMEPart[Any, Any] | None:
+    """The part holding the HTML body, or ``None``."""
+    part = msg.get_body(preferencelist=("html",))
+    if part is not None and part.get_content_type() == "text/html":
+        return part
+    return None
+
+
+def _bodies(
+    msg: EmailMessage, html_part: MIMEPart[Any, Any] | None,
+) -> tuple[str | None, str | None]:
     text: str | None = None
-    html: str | None = None
 
     text_part = msg.get_body(preferencelist=("plain",))
     if text_part is not None:
         text = _decode_part_text(text_part)
 
-    html_part = msg.get_body(preferencelist=("html",))
-    if html_part is not None and html_part.get_content_type() == "text/html":
-        html = _decode_part_text(html_part)
-
+    html = _decode_part_text(html_part) if html_part is not None else None
     return text, html
 
 
-def _content_id(part: EmailMessage) -> str | None:
+def _content_id(part: MIMEPart[Any, Any]) -> str | None:
     raw = part.get("Content-Id")
     if not raw:
         return None
@@ -174,20 +186,49 @@ def _content_id(part: EmailMessage) -> str | None:
     return strip_nuls(cid) or None
 
 
+#: The name of a part that has none of its own.
+_NAMELESS = "attachment"
+
+
+def _filename(part: MIMEPart[Any, Any]) -> str:
+    """The part's file name, or ``_NAMELESS``.
+
+    Also ``_NAMELESS`` when the stdlib cannot read the header that carries it
+    (``Content-Disposition: inline; filename*`` raises ``IndexError`` on
+    CPython 3.13). The part's bytes and Content-ID are still good, so only its
+    name degrades -- the #314 rule, and the catch is broad for the reason
+    ``_header_text``'s is. It matters most for nested parts (#484): nothing
+    read their headers before, so a mail that used to be stored whole must
+    not start failing over a logo's file name.
+    """
+    try:
+        return part.get_filename() or _NAMELESS
+    except Exception:
+        return _NAMELESS
+
+
+def _attachment(part: MIMEPart[Any, Any], *, nested: bool) -> Attachment:
+    return Attachment(
+        filename=_filename(part),
+        mime_type=part.get_content_type(),
+        payload=_decoded_payload(part),
+        content_id=_content_id(part),
+        nested=nested,
+    )
+
+
 def _attachments(msg: EmailMessage) -> list[Attachment]:
-    out: list[Attachment] = []
-    for part in msg.iter_attachments():
-        filename = part.get_filename() or "attachment"
-        payload = _decoded_payload(part)
-        out.append(
-            Attachment(
-                filename=filename,
-                mime_type=part.get_content_type(),
-                payload=payload,
-                content_id=_content_id(part),
-            )
-        )
-    return out
+    """The top-level part's attachments, as the stdlib defines them."""
+    return [_attachment(part, nested=False) for part in msg.iter_attachments()]
+
+
+def _nested_attachments(
+    msg: EmailMessage, html_part: MIMEPart[Any, Any] | None,
+) -> list[Attachment]:
+    """The parts beside the HTML body in a nested ``multipart/related``, which
+    the stdlib does not count as attachments (#484)."""
+    return [_attachment(part, nested=True)
+            for part in nested_related_parts(msg, html_part)]
 
 
 def normalize_message_id(value: str | None) -> str | None:
@@ -214,12 +255,32 @@ def normalize_message_id(value: str | None) -> str | None:
     return stripped
 
 
-def parse_message(raw: bytes) -> ParsedMessage:
+def _message(raw: bytes) -> EmailMessage:
     msg = email.message_from_bytes(raw, _class=EmailMessage, policy=email.policy.default)
     assert isinstance(msg, EmailMessage)
+    return msg
+
+
+def parse_attachments_if_nested(raw: bytes) -> list[Attachment]:
+    """``parse_message(raw).attachments`` when any of them is ``nested``,
+    else ``[]`` (#484).
+
+    For ``nested_backfill``, which re-reads every stored mail to find the few
+    with nested parts. For those it needs the top-level parts too (to tell
+    which stored entries are theirs, and each part's own type); for the rest
+    it needs nothing, so their top-level payloads are not decoded at all.
+    """
+    msg = _message(raw)
+    nested = _nested_attachments(msg, _html_part(msg))
+    return _attachments(msg) + nested if nested else []
+
+
+def parse_message(raw: bytes) -> ParsedMessage:
+    msg = _message(raw)
 
     from_addr, from_name = _from_pair(msg)
-    text, html = _bodies(msg)
+    html_part = _html_part(msg)
+    text, html = _bodies(msg, html_part)
 
     message_id = normalize_message_id(_header_text(msg, "Message-Id"))
 
@@ -245,8 +306,13 @@ def parse_message(raw: bytes) -> ParsedMessage:
         if not subject_clean:
             subject_clean = "{attachments only}"
         if not text_clean:
-            names = [(strip_nuls(a.filename) or "attachment") for a in attachments]
+            names = [(strip_nuls(a.filename) or _NAMELESS) for a in attachments]
             text_clean = "{attachments: " + ", ".join(names) + "}"
+
+    # After the placeholder, and after the top-level parts: a nested image
+    # does not make a mail "attachments only", and `nested_backfill` can only
+    # append to a stored message, so a new one must come out the same.
+    attachments = attachments + _nested_attachments(msg, html_part)
 
     return ParsedMessage(
         message_id=strip_nuls(message_id),

@@ -35,13 +35,14 @@ import { fetchAttachmentBytes } from "../lib/tauri";
 
 const mockFetch = vi.mocked(fetchAttachmentBytes);
 
-// jsdom doesn't implement URL.createObjectURL; provide a stub so the
-// component's blobUrl assignment succeeds and the <img> branch is reached.
+// Stub URL.createObjectURL so the component's blobUrl assignment succeeds and
+// the <img> branch is reached. Unconditionally: jsdom had none up to 25, and
+// jsdom 31 has one that accepts only its own Blob, while the `Blob` global
+// the component sees under vitest is Node's ("Cannot read properties of
+// undefined (reading '_buffer')"). Neither is what these tests are about.
 beforeAll(() => {
-  if (!URL.createObjectURL) {
-    URL.createObjectURL = vi.fn(() => "blob:mock");
-    URL.revokeObjectURL = vi.fn();
-  }
+  URL.createObjectURL = vi.fn(() => "blob:mock");
+  URL.revokeObjectURL = vi.fn();
 });
 
 afterEach(() => {

@@ -51,6 +51,8 @@ structs in `src-tauri` and `src/lib/api/search.ts` against the server.
   `srcdoc` iframe, remote images blocked until allowed), plain-text and Raw
   (on-demand raw bytes with a charset selector) views, lazily loaded full
   headers, and an attachment strip with Download plus image/PDF preview.
+  Images the body itself shows (logos, signature images) stay behind a
+  "Show N embedded images" toggle, so the strip lists what was attached.
 - **Search.** Free text with the server's syntax (`OR`, `"phrase"`, `-word`)
   and DSL operators (`from:`, `to:`, `subject:`, `after:`, `before:`,
   `has:attachment`, `lang:`), filter chips, a Filters popover, and a sort
@@ -255,7 +257,10 @@ Acceptance steps:
    RFC822 text then renders with an encoding selector.
 10. **Attachment download.** Open a message with attachments. Each
     attachment shows as a chip with a Download button. Click Download — save
-    dialog appears, choose a destination, file is written.
+    dialog appears, choose a destination, file is written. For a mail with
+    a logo in its body and a real attachment, only the attachment is a chip;
+    "Show 1 embedded image" reveals the logo's chip and "Hide" removes it
+    again. Opening another message starts collapsed.
 11. **Image preview.** Open a message with an image attachment, click the 👁
     button on it — modal opens, image is rendered inline. Click backdrop or
     press Escape to close.

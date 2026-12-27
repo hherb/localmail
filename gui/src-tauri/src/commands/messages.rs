@@ -33,6 +33,12 @@ pub struct MessageDetailAccount {
 pub struct MessageAttachment {
     pub filename: Option<String>,
     pub sha256: Option<String>,
+    // True for an image the HTML body shows (a logo, a signature image),
+    // which the server does not count as an attachment (api_minor 8). The
+    // default keeps a `serve` that predates the field working: everything it
+    // sends reads as a file, which is how the strip listed it before.
+    #[serde(default)]
+    pub embedded: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -85,6 +91,40 @@ mod tests {
 
     fn fake_store() -> KeyringStore {
         KeyringStore::with_backend(MemKeyring::new())
+    }
+
+    // `embedded` (api_minor 8) marks an image the HTML body shows. Every
+    // frontend test mocks the Tauri command, so a field this struct drops is
+    // lost at the hop with the whole vitest suite green: these are the pins.
+
+    #[test]
+    fn an_attachment_reads_the_embedded_mark() {
+        let att: MessageAttachment = serde_json::from_str(
+            r#"{"filename": "logo.png", "sha256": "ab", "content_type": "image/png",
+                "size": 4, "embedded": true}"#,
+        )
+        .unwrap();
+        assert!(att.embedded);
+        let att: MessageAttachment =
+            serde_json::from_str(r#"{"filename": "a.pdf", "sha256": "cd", "embedded": false}"#)
+                .unwrap();
+        assert!(!att.embedded);
+    }
+
+    #[test]
+    fn an_older_server_without_the_field_reads_as_not_embedded() {
+        let att: MessageAttachment =
+            serde_json::from_str(r#"{"filename": "logo.png", "sha256": "ab"}"#).unwrap();
+        assert!(!att.embedded);
+    }
+
+    #[test]
+    fn the_embedded_mark_reaches_the_frontend() {
+        let att: MessageAttachment =
+            serde_json::from_str(r#"{"filename": "logo.png", "sha256": "ab", "embedded": true}"#)
+                .unwrap();
+        let wire = serde_json::to_value(&att).unwrap();
+        assert_eq!(wire["embedded"], serde_json::Value::Bool(true));
     }
 
     #[tokio::test]

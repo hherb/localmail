@@ -903,6 +903,28 @@ def backfill_internal_date_cmd(
         )
 
 
+@main.command("backfill-embedded-attachments")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would change without writing anything.")
+@click.pass_context
+def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None:
+    """Mark images embedded in the HTML body on messages already stored.
+
+    Needed once after the upgrade to #365: until then those messages still
+    count as having attachments. Reads and writes the database only, and is
+    safe to interrupt and re-run. Restart the daemon on the new version first,
+    or it keeps storing messages without the mark.
+    """
+    from localmail.embedded_backfill import backfill_embedded
+    with psycopg.connect(_dsn(ctx)) as conn:
+        result = backfill_embedded(conn, dry_run=dry_run)
+    click.echo(
+        f"{'would mark' if dry_run else 'marked'} embedded images in "
+        f"{result.changed} of {result.scanned} messages with stored parts; "
+        f"{result.only_embedded} have no other attachment"
+    )
+
+
 @main.command("run")
 @click.option("--no-ssl", is_flag=True, default=False,
               help="Disable TLS — for local-test IMAP servers only.")

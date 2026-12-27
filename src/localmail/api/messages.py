@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 
 from localmail.api.errors import NotFound, ValidationFailed
 from localmail.api.sanitize import sanitize_html
+from localmail.embedded_images import content_id, is_embedded
 from localmail.header_block import (
     PREFIX_READ_BYTES,
     HeaderEntry,
@@ -244,6 +245,7 @@ def _attachment_entry(
         "sha256": sha,
         "content_type": mime,
         "size": size,
+        "embedded": is_embedded(att),
     }
 
 
@@ -253,13 +255,13 @@ def _build_cid_map(attachments: list[dict[str, Any]]) -> dict[str, str]:
     Reads the ``content_id`` field from each attachment JSONB row and returns
     a ``{cid_token: sha256_hex}`` map the HTML sanitiser uses to rewrite
     ``<img src="cid:…">`` references to ``/v1/attachments/<sha256>``. The
-    parser strips angle brackets when populating ``content_id``; the
-    ``strip("<>")`` here is defence-in-depth against legacy rows.
+    parser strips angle brackets when populating ``content_id``, and
+    ``embedded_images.content_id`` strips them again for legacy rows.
     """
     out: dict[str, str] = {}
     for att in attachments:
-        cid = att.get("content_id")
+        cid = content_id(att)
         sha = att.get("sha256")
         if cid and sha:
-            out[cid.strip("<>")] = sha
+            out[cid] = sha
     return out

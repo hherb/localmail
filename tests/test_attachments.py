@@ -144,3 +144,14 @@ def test_write_attachments_omits_content_id_for_regular_attachment(
 
     assert len(rows) == 1
     assert "content_id" not in rows[0]
+
+
+def test_write_attachments_marks_only_images_the_body_shows(db_conn, tmp_path: Path):
+    """#365: by the body's reference, not by Content-Disposition or by having
+    a Content-ID."""
+    rows = write_attachments(
+        db_conn, parse_message(_eml.html_with_mixed_parts()), root=tmp_path)
+    db_conn.commit()
+    assert {r["filename"]: r.get("embedded") for r in rows} == {
+        "logo.png": True, "paper.png": None, "report.pdf": None}
+    assert all("embedded" in r for r in rows if r["filename"] == "logo.png")

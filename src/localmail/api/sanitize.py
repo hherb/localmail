@@ -173,6 +173,16 @@ _HREF_DENY_SCHEMES: tuple[str, ...] = ("cid:", "data:")
 _LEADING_URL_TRIM_RE = re.compile(r"^[\x00-\x20]+")
 
 _CID_RE = re.compile(r"^cid:(.+)$", re.IGNORECASE)
+
+#: ``embedded_image_cids`` does not parse a body past either cap. It runs on
+#: the sync path, and nh3's time grows with the square of the nesting depth
+#: and of the attributes on one tag: 30,000 nested tags took 3 s and 40,000
+#: attributes 1 s on the DGX, so an uncapped few-MB mail could hold a sync
+#: worker for minutes. Real mail stays well inside: of 7,172 bodies with
+#: attachments there the most tags was 16,756, and 4 were longer than
+#: 500,000 characters.
+MAX_EMBED_SCAN_CHARS = 500_000
+MAX_EMBED_SCAN_TAGS = 30_000
 # Full-match (not prefix-match) so the rewriter never echoes an attacker-
 # supplied ``"``/``<``/``>`` back into the document. The base64 alphabet
 # is ``[A-Za-z0-9+/=]``; anything outside that — including the very chars
@@ -207,14 +217,55 @@ def sanitize_html(
     Inline ``style`` attributes are kept but filtered to
     ``_ALLOWED_STYLE_PROPERTIES``.
     """
+    return _clean(html, _make_attribute_filter(
+        cid_to_sha,
+        allow_external_images=allow_external_images,
+    ))
+
+
+def embedded_image_cids(html: str) -> frozenset[str]:
+    """The Content-IDs ``html`` shows as images: those ``sanitize_html`` would
+    rewrite to an attachment URL if the part exists (#365).
+
+    The same parse and the same ``cid_reference`` as the sanitizer, so "is
+    shown in the body" and "is not an attachment" are one reading. Empty for
+    a body past ``MAX_EMBED_SCAN_CHARS`` or ``MAX_EMBED_SCAN_TAGS``, whose
+    images then count as attachments: over-counting, never hiding a file.
+    """
+    if len(html) > MAX_EMBED_SCAN_CHARS or html.count("<") > MAX_EMBED_SCAN_TAGS:
+        return frozenset()
+    found: set[str] = set()
+
+    def _collect(tag: str, attr: str, value: str) -> str | None:
+        if tag == "img" and attr == "src":
+            cid = cid_reference(value)
+            if cid is not None:
+                found.add(cid)
+        return None
+
+    _clean(html, _collect)
+    return frozenset(found)
+
+
+def cid_reference(src: str) -> str | None:
+    """The Content-ID an ``<img src>`` value names, or ``None``.
+
+    Angle brackets sometimes appearing around the id (``cid:<image1@host>``)
+    are stripped. Nothing else is normalised: the id is matched as written.
+    """
+    match = _CID_RE.match(src.strip("<>"))
+    return match.group(1).strip("<>") if match else None
+
+
+def _clean(
+    html: str, attribute_filter: Callable[[str, str, str], str | None],
+) -> str:
+    """``nh3.clean`` with this module's allowlists."""
     return nh3.clean(
         html,
         tags=set(_ALLOWED_TAGS),
         attributes=_ALLOWED_ATTRS,
-        attribute_filter=_make_attribute_filter(
-            cid_to_sha,
-            allow_external_images=allow_external_images,
-        ),
+        attribute_filter=attribute_filter,
         url_schemes=set(_ALLOWED_URL_SCHEMES),
         clean_content_tags=set(_CLEAN_CONTENT_TAGS),
         filter_style_properties=set(_ALLOWED_STYLE_PROPERTIES),
@@ -281,9 +332,7 @@ def _rewrite_img_src(
     Returns the rewritten value (or ``None`` to drop the attribute):
 
     - ``cid:<id>`` resolves to ``/v1/attachments/<sha>`` if the id is
-      known, otherwise ``None`` (broken cid, drop). Angle brackets
-      sometimes appearing around the id (``cid:<image1@host>``) are
-      stripped before lookup.
+      known, otherwise ``None`` (broken cid, drop). See ``cid_reference``.
     - ``data:image/<mime>;base64,<data>`` passes through iff it matches
       ``_DATA_IMAGE_RE`` end-to-end (no embedded quote/lt/gt).
     - Absolute ``http(s)://`` URLs pass only when the authenticated caller
@@ -293,9 +342,8 @@ def _rewrite_img_src(
     - Anything else (``//tracker/…``, relative paths, ``javascript:…``, …)
       returns ``None``.
     """
-    cid_match = _CID_RE.match(value.strip("<>"))
-    if cid_match:
-        cid = cid_match.group(1).strip("<>")
+    cid = cid_reference(value)
+    if cid is not None:
         sha = cid_to_sha.get(cid)
         if sha is None:
             return None

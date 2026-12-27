@@ -124,7 +124,8 @@ def test_attachments_are_opt_in_on_a_hit(archive) -> None:
     hit = out["results"][0]
     assert hit["message_id"] == str(ids["wanted"])
     assert hit["attachments"] == [{"filename": _WANTED, "sha256": _SHA,
-                                   "content_type": "application/pdf", "size": 1234}]
+                                   "content_type": "application/pdf", "size": 1234,
+                                   "embedded": False}]
     # Matched by name, not by an attachment's extracted text.
     assert hit["attachment_filename"] is None
 
@@ -132,6 +133,19 @@ def test_attachments_are_opt_in_on_a_hit(archive) -> None:
 def test_a_message_without_attachments_lists_none(archive) -> None:
     searcher, _, ids = archive
     assert searcher.message_attachments([ids["filler"]]) == {ids["filler"]: []}
+
+
+def test_a_listed_attachment_says_whether_it_is_embedded(archive, db_conn) -> None:
+    """The same reading as the message detail (#365): only a JSON ``true``."""
+    searcher, _, ids = archive
+    with db_conn.cursor() as cur:
+        cur.execute("UPDATE messages SET attachments = %s::jsonb WHERE id = %s",
+                    (json.dumps([{"filename": "logo.png", "embedded": True},
+                                 {"filename": "a.pdf", "embedded": "true"},
+                                 {"filename": "b.pdf"}]), ids["filler"]))
+    db_conn.commit()
+    got = searcher.message_attachments([ids["filler"]])[ids["filler"]]
+    assert [a["embedded"] for a in got] == [True, False, False]
 
 
 def test_a_malformed_attachments_column_does_not_fail_the_listing(archive, db_conn) -> None:
@@ -145,11 +159,13 @@ def test_a_malformed_attachments_column_does_not_fail_the_listing(archive, db_co
                     (json.dumps([{"filename": 5, "sha256": 7}]), ids["wanted"]))
     db_conn.commit()
     got = searcher.message_attachments([ids["filler"], ids["sibling"], ids["wanted"]])
-    none = {"filename": None, "sha256": None, "content_type": None, "size": None}
+    none = {"filename": None, "sha256": None, "content_type": None, "size": None,
+            "embedded": False}
     assert got[ids["filler"]] == []
     # The non-object keeps its slot, so entry i is still attachment index i.
     assert got[ids["sibling"]] == [{"filename": "y", "sha256": "zz",
-                                    "content_type": None, "size": None}, none]
+                                    "content_type": None, "size": None,
+                                    "embedded": False}, none]
     # A non-string name or hash is no name, not its JSON text.
     assert got[ids["wanted"]] == [none]
 

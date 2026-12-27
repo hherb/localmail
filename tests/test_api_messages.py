@@ -120,7 +120,27 @@ def test_get_message_attachment_entries_include_content_type_and_size(
         "sha256": sha_hex,
         "content_type": "application/pdf",
         "size": 84213,
+        "embedded": False,
     }
+
+
+def test_get_message_says_which_entry_is_an_embedded_image(
+    db_conn: psycopg.Connection,
+) -> None:
+    """#365: a client can tell a logo in the body from a document."""
+    sha_hex = "ab" * 32
+    mid = _seed_msg(
+        db_conn,
+        attachments=[
+            {"filename": "logo.png", "sha256": sha_hex, "content_id": "l",
+             "embedded": True},
+            {"filename": "a.pdf", "sha256": sha_hex, "content_id": "p"},
+            {"filename": "b.pdf", "sha256": sha_hex, "embedded": "true"},
+        ],
+    )
+    db_conn.commit()
+    msg = get_message(db_conn, mid, allowed_account_ids=_ANY_ACCOUNT)
+    assert [a["embedded"] for a in msg["attachments"]] == [True, False, False]
 
 
 def test_get_message_attachment_missing_blob_row_yields_null_type_and_size(

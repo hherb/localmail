@@ -25,8 +25,9 @@ class Attachment:
     mime_type: str
     payload: bytes
     # Content-ID header value with the angle brackets stripped (e.g.
-    # "image1@example"), or None for non-inline attachments. Used downstream
-    # to rewrite `<img src="cid:…">` in HTML bodies to the actual blob URL.
+    # "image1@example"), or None when the part has none. Any part may carry
+    # one, so it does not mean "inline" (see `embedded_images`). Used
+    # downstream to rewrite `<img src="cid:…">` to the actual blob URL.
     content_id: str | None = None
 
 

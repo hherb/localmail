@@ -10,12 +10,15 @@ Each attachment payload is stored exactly once on disk, at
 
     {"filename": "<original filename from this email>",
      "sha256": "<hex>",
-     "content_id": "<inline-cid-without-brackets>"}  # omitted when None
+     "content_id": "<cid-without-brackets>",  # omitted when None
+     "embedded": true}                        # omitted when false
 
 `content_id` is the message-local Content-Id header value with the angle
 brackets stripped (e.g. "image1@example"). Downstream HTML rendering uses it
 to rewrite `<img src="cid:…">` references to actual blob URLs so inline
-images render. Non-inline attachments omit the key.
+images render. Any part may carry one, whatever its disposition: many PDFs
+do. `embedded` marks an image the HTML body really shows (see
+`embedded_images`); such a part does not count as an attachment in search.
 
 The original `filename` is preserved per-message so files can be restored
 with the names they had when received. The bytes are deduplicated across all
@@ -31,6 +34,7 @@ from pathlib import Path
 import psycopg
 
 from .blob_temps import new_temp_path
+from .embedded_images import mark_embedded
 from .parser import ParsedMessage
 
 _UNSAFE = re.compile(r"[/\\\x00-\x1f\x7f]")
@@ -64,9 +68,10 @@ def write_attachments(
 ) -> list[dict]:
     """Write any not-yet-stored attachment payloads to the blob tree and upsert
     `attachment_blobs` rows. Return the per-message entries ready for
-    `messages.attachments` JSONB. Each entry has `filename` and `sha256`; an
-    inline attachment also carries `content_id` (sans angle brackets) so
-    HTML body `cid:` references can be rewritten on render.
+    `messages.attachments` JSONB. Each entry has `filename` and `sha256`; a
+    part with a Content-ID also carries `content_id` (sans angle brackets) so
+    HTML body `cid:` references can be rewritten on render, and an image the
+    body shows carries `embedded: true`.
 
     The caller owns the surrounding transaction; this function does not commit.
     """
@@ -118,4 +123,4 @@ def write_attachments(
                 row["content_id"] = att.content_id
             rows.append(row)
 
-    return rows
+    return mark_embedded(rows, parsed.body_html)

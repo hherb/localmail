@@ -23,13 +23,10 @@ and then fails with a message naming what holds it.
 from __future__ import annotations
 
 import ast
-import os
 import pathlib
 import subprocess
 import sys
-from collections.abc import Iterator
 from unittest import mock
-from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
@@ -61,11 +58,6 @@ def _function_named(tree: ast.Module, name: str) -> ast.FunctionDef:
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return node
     raise AssertionError(f"conftest has no function named {name!r}")
-
-
-def _with_database(dsn: str, database: str) -> str:
-    """Return `dsn` repointed at `database`, keeping every other parameter."""
-    return urlunsplit(urlsplit(dsn)._replace(path=f"/{database}"))
 
 
 def _callee_name(call: ast.Call) -> str | None:
@@ -315,40 +307,9 @@ def test_the_lost_lock_messages_do_not_name_pytest_either() -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def lock_probe_dsn(db_dsn: str) -> Iterator[str]:
-    """A DSN naming a scratch database this session owns exclusively.
-
-    The live pytest session holds the lock on its own test database for the
-    whole run — that is the fix — so a test cannot acquire that key to prove
-    anything about it. It needs a second database.
-
-    That second database must be **unique to this session**, not a shared
-    `postgres`. Postgres scopes advisory locks per database (`pg_locks` keys
-    them by database OID), so a fixed probe database means every concurrent
-    suite contends on one key — breaking, in the test file for the
-    concurrency guard, the very escape hatch the guard documents ("point
-    LOCALMAIL_TEST_DSN at your own database"). With a shared probe, two
-    suites on two databases fail six tests apiece.
-
-    `CREATE DATABASE` needs only `CREATEDB`, which the test role has; it
-    notably does *not* need the superuser that `CREATE EXTENSION vector`
-    would, because nothing here runs migrations against it.
-    """
-    admin = _with_database(db_dsn, "postgres")
-    name = f"localmail_locktest_{os.getpid()}"
-    try:
-        conn = psycopg.connect(admin, autocommit=True, connect_timeout=5)
-    except psycopg.OperationalError as exc:
-        pytest.skip(f"no maintenance database to create a lock probe in: {exc}")
-    with conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
-        conn.execute(f'CREATE DATABASE "{name}"')
-    try:
-        yield _with_database(db_dsn, name)
-    finally:
-        with psycopg.connect(admin, autocommit=True, connect_timeout=5) as cleanup:
-            cleanup.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+# These take their locks in the session's probe database, `lock_probe_dsn`
+# (conftest.py; `tests/_lock_probe_db.py` says why it is a second database
+# and why it is kept between runs).
 
 
 def test_a_second_session_cannot_hold_the_lock_at_the_same_time(lock_probe_dsn) -> None:

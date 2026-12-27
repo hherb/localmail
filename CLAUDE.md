@@ -885,9 +885,12 @@ src/localmail/
                     #   + pure render_exception_chain (#303) + _SEVERITY_PREFIX (#302)
   build_report.py   # pure enum + BuildInfo, lazy git resolution (#278, #300)
   attachments.py    # write_attachments(conn, parsed, root) -> JSONB rows (content-addressable)
+                    #   + part_blobs: a mail's parts by their own size and type (#487)
   embedded_images.py # pure: mark_embedded / is_embedded — an image the HTML
                     #   body shows is not an attachment (#365)
-  embedded_backfill.py # the same mark for rows stored before #365
+                    #   + rests_on_type: when a MIME type decides a mark (#487)
+  embedded_backfill.py # the same mark for rows stored before #365; re-reads
+                    #   a mail for its parts' own types where they decide (#487)
   related_parts.py  # pure: nested_related_parts — the parts beside the HTML
                     #   body in a multipart/related below the top level (#484)
   nested_backfill.py # appends those parts to rows stored before #484
@@ -1025,6 +1028,7 @@ tests/
   conftest.py       # memory_keyring fixture, db_dsn/db_conn fixtures,
                     #   close_leaked_pools (#321), db_session_lock (#335)
   _db_session_lock.py # one pytest session per test database (#335)
+  _lock_probe_db.py # the scratch database its tests lock in: kept, never dropped
   _pool_leaks.py    # pool seams + the rules that keep them patched (#321)
   _snippet_width_rules.py # AST rule: no hand-written snippet-width check (#390)
   _search_response_fakes.py # real search_response(...) pages for MCP fakes (#358)
@@ -7037,9 +7041,9 @@ for the full design.
     - **"Is an image" is checked** (review of #483): a MIME type `image/…`, or
       an image's file name, since 43 of 9,150 shown images on the DGX came as
       `octet-stream` or `text/plain`. Without it a sender could hide a PDF by
-      naming it in an `<img>`. The writer reads the part's own type and the
-      backfill the blob row's (first writer wins), so the two can differ for
-      bytes sent under two types.
+      naming it in an `<img>`. Every writer of the mark reads the part's own
+      type, never the blob row's (first writer wins): the embedded backfill
+      did read the row's until #487, see below.
     - **One reading of a reference.** `sanitize.embedded_image_cids` uses the
       sanitizer's parser, allowlists and `cid_reference`, and `cid_map` says
       which part an id leads to for the reading pane and the rule alike (of
@@ -7076,8 +7080,43 @@ for the full design.
       counts. The limit is applied when the mark is stored, so changing it
       needs a backfill run.
     - **Old rows need `localmail backfill-embedded-attachments` once** (about
-      6 s for 40k messages; restart the daemon first, or an old one keeps
+      10 s for 40k messages; restart the daemon first, or an old one keeps
       storing unmarked rows). Until then they count as before.
+    - **The backfill judges a part by its own MIME type too (#487).** It read
+      the `attachment_blobs` row's, which is the type of whichever mail
+      brought those bytes first. Run after the nested backfill on the DGX it
+      would have taken the mark off 23 nameless nested images first stored as
+      `text/plain`, and 15 messages would have started counting as having
+      attachments; the reverse (a document first stored as `image/…`, marked
+      by the backfill and not by the writer) was reproduced in a test.
+      - **Only a message whose mark rests on a type is re-read.** The pure
+        `embedded_images.rests_on_type` holds when the body shows a part, it
+        is small enough, and its file name does not say it is an image. For
+        those the backfill re-parses `raw_bytes`
+        (`parser.parse_attachments`); for the rest no type can change the
+        answer. On the DGX that is 369 of 8,498 messages with stored parts
+        (2.3 s), where re-reading all of them is what costs the nested
+        backfill 2½ minutes. Both directions are pinned in
+        `tests/test_embedded_image_types.py`: where the gate says no, no
+        type changes the mark; where it says yes, some type does.
+      - **`mark_embedded` is two steps now**, `shown_parts` (the HTML scan)
+        and `mark_shown`, so the backfill scans each body once for the gate
+        and the mark.
+      - **`attachments.part_blobs` is the one map of a mail's parts by their
+        own size and type**, handed to the rule by the writer and both
+        backfills. Of several parts with the same bytes, the last, as the
+        writer always did.
+      - **A part with no blob row stays unmeasured even when its mail is
+        re-read** (`embedded_backfill.with_own_types`), so whether a sibling
+        part triggered the re-read cannot change its answer.
+      - **A stored entry the re-parse does not reproduce is judged by its
+        blob row**, the only thing left to go by. **A mail that no longer
+        parses is logged, counted (`unparsable`) and left as stored**: there
+        the row's type is the one thing known to be unreliable.
+      - **Checked on the live DGX archive** with a read-only dry run: 0 of
+        8,498 messages to change (15 before the fix), 3,296 with nothing but
+        embedded images, which leaves the 5,202 with attachments that
+        session 109 counted.
     - **The GUI keeps embedded images behind a toggle** (#486; it used to
       ignore `embedded`, its Rust struct dropping the field). The pure
       `gui/src/lib/attachment_groups.ts::groupAttachments` splits the list
@@ -7152,10 +7191,10 @@ for the full design.
       messages, 649 blobs, 87,769,429 bytes, 22 newly counting; a second run
       stored 0. Blob rows, entry counts and the files on disk were checked
       against those numbers afterwards.
-    - **`backfill-embedded-attachments` must not be re-run after it (#487,
-      open).** That command reads the blob row's type, so it would drop the
-      mark from the 23 nameless nested images (15 messages) the bullet above
-      describes, and they would count as attachments. Found by its dry run
+    - **`backfill-embedded-attachments` can be re-run after it since #487**
+      (see the #365 entry above). Before that fix it read the blob row's
+      type and would have dropped the mark from the 23 nameless nested
+      images (15 messages) the bullet above describes. Found by its dry run
       on the DGX after the nested backfill.
     - **A nameless part is stored as `attachment`** (the top-level rule,
       unchanged), so 313 more DGX messages match the one-word query
@@ -8245,7 +8284,7 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
   - **The exclusion tests create their own scratch database**, because the
     live session holds `localmail_test`'s lock for the whole run — that is the
     fix — so a test cannot acquire that key to prove anything. It must be
-    unique per session (`localmail_locktest_<pid>`, dropped at teardown): a
+    one no other suite uses (see the next bullet for its name): a
     fixed probe database means every concurrent suite contends on one key, so
     the test file for the concurrency guard would itself break the escape
     hatch the guard documents. Measured against the shared `postgres` it used
@@ -8256,6 +8295,39 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
     alone, not `Exception`: the broad form also swallowed a bug in the
     fixture's own DSN rewrite and reported it as an environment fact, turning
     the entire exclusion proof into six silent skips on a green suite.
+  - **That scratch database is named after the test database and kept
+    (`<test database>_lockprobe`); nothing drops it.** It used to be
+    `localmail_locktest_<pid>`, dropped at session teardown, and that drop was
+    the "one test shard is always slow" of sessions 106–109. `DROP DATABASE`
+    makes Postgres run a checkpoint and wait for it, and the checkpoint
+    fsyncs every relation file created in the cluster since the last one;
+    each test's `TRUNCATE` creates new files for every table and index.
+    - **Measured from the Postgres log on the DGX:** `sync files=321168`,
+      `sync=90.6 s` at the end of an 8-shard suite; 40,403 files and 10.8 s
+      for that shard alone. It was charged to the teardown of whichever test
+      ran last in the session owning the probe, so the slow test kept
+      changing. Found with `-o faulthandler_timeout=4`, which printed the
+      stack of the stuck teardown.
+    - **The 8-shard suite went from 2:16 to 0:47** on the DGX with nothing
+      else changed. A single-process run ends with the same drop, so it saves
+      there and on CI too; not measured.
+    - **Still one probe per suite.** `lock_probe_dsn` (now in `conftest.py`)
+      requests `db_dsn`, so the session already holds the lock on its test
+      database: a second session on that database never gets this far, and a
+      suite on another database gets another probe. The rules are
+      [tests/_lock_probe_db.py](tests/_lock_probe_db.py)
+      (`probe_database_name`, `ensure_probe_database`).
+    - **A connection an earlier run left in the probe is terminated at
+      setup**, and setup waits until it is gone: `DROP … WITH (FORCE)` used
+      to see to that. A name over Postgres' 63 bytes is refused, since
+      Postgres would cut it with only a NOTICE.
+    - **Pinned by reading the syntax tree** of `_lock_probe_db.py` and
+      `conftest.py` for a `DROP DATABASE` in any string that is not a
+      docstring, plus the database's OID staying the same across a second
+      `ensure_probe_database`. Ten mutations, each caught.
+    - **Anything that drops a scratch database after a test run pays the
+      same checkpoint** (a shard runner, a mutation harness). Drop after the
+      results are out, or in the background.
   - **CI reports `1 skipped`, and that is pre-existing.** The `0 skipped`
     reading is macOS-only. The control run on `main` at `815e74b` reads
     `2950 passed, 1 skipped` against 2951 collected, so the skip predates this

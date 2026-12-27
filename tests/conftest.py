@@ -15,7 +15,13 @@ from localmail.db import apply_migrations
 from tests._db_session_lock import (
     DatabaseSessionBusy,
     acquire_exclusive,
+    database_name,
     verify_still_held,
+)
+from tests._lock_probe_db import (
+    ensure_probe_database,
+    probe_database_name,
+    repointed,
 )
 from tests._pool_leaks import (
     close_pools,
@@ -257,6 +263,29 @@ def db_dsn(db_session_lock):
     """
     apply_migrations(TEST_DSN)
     return TEST_DSN
+
+
+@pytest.fixture(scope="session")
+def lock_probe_dsn(db_dsn: str) -> str:
+    """A DSN naming a scratch database only this session takes locks in.
+
+    For the tests of the session lock itself, which cannot take the lock the
+    session is already holding. Created on first use and **kept**: see
+    `tests/_lock_probe_db.py` for why removing it cost a run up to 90 s, and
+    why one probe per test database is still one per session.
+
+    Only a maintenance database that cannot be reached is a skip. Anything
+    else that goes wrong is this fixture's own fault and must fail.
+    """
+    name = probe_database_name(database_name(db_dsn))
+    try:
+        conn = psycopg.connect(repointed(db_dsn, "postgres"), autocommit=True,
+                               connect_timeout=5)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"no maintenance database to create a lock probe in: {exc}")
+    with conn:
+        ensure_probe_database(conn, name)
+    return repointed(db_dsn, name)
 
 
 _EMBEDDING_PROBE: tuple[bool, str] | None = None

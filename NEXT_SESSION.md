@@ -1,31 +1,32 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-26 (session 107).** `main` is **`b7a45df`** (#478
-> merged: the IDLE wait hears a stop).
+> **Status as of 2026-12-27 (session 108).** `main` is **`068f066`** (#481
+> merged: a stop ends a folder sync after its batch; a BYE keeps its reason).
 >
-> **One open PR: #481** on `fix/479-480-sync-stop-bye`, based on `main` at
-> `b7a45df`: a stop ends a folder sync after the batch in flight (#479), and a
-> server's BYE reason is reported (#480), **and this handoff**. No migration,
-> no config change. Reviewed on 2026-12-27; every finding is fixed in the PR.
+> **One open PR: #483** on `fix/365-embedded-images`, based on `main` at
+> `068f066`: an image embedded in the HTML body no longer counts as an
+> attachment (#365), **and this handoff**. No migration, no config change, but
+> **a one-off backfill command** to run after the deploy.
 >
-> **The DGX runs `b7a45df`**, deployed this session. **The Mac does not**: it
-> still needs #476, #477 and #478 together, and it is not reachable from the
-> DGX.
+> **The DGX runs `068f066`** (you deployed it; checked). **The Mac does not**:
+> it still needs #476, #477, #478 and #481 together, and it is not reachable
+> from the DGX.
 >
-> **Session 107 ran on the DGX**, in a worktree with its own venv.
+> **Session 108 ran on the DGX**, in a worktree with its own venv.
 >
-> **Open issues: 22**, 20 once this PR is merged. **Open Dependabot alerts: 4**
-> (#71, #242, #243, #245), each left open for a reason recorded in CLAUDE.md's
-> December round. #242 (vite, dev server only) is rated critical.
+> **Open issues: 21**, 20 once #483 is merged (#482 is new). **Open Dependabot
+> alerts: 4** (#71, #242, #243, #245), each left open for a reason recorded in
+> CLAUDE.md's December round. #242 (vite, dev server only) is rated critical.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
 > hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing), and `~/src/localmail-wt/sync-stop`
-> on the DGX (this session's; remove it once the PR is merged: `git worktree
-> remove ~/src/localmail-wt/sync-stop`).
+> the Mac (carried; ask before removing), and
+> `~/src/localmail-wt/embedded-images` on the DGX (this session's; remove it
+> once #483 is merged: `git worktree remove
+> ~/src/localmail-wt/embedded-images`).
 
 ## Project context (1-minute version)
 
@@ -40,69 +41,62 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### #478's deploy on the DGX, checked
+### #481's deploy on the DGX, checked
 
-- Both services run `b7a45df`. The stop of the **old** code took 10.4 s. The
-  next stop, the first of the new code, took **1.0 s**, with no warning. That
-  was #478's acceptance test.
-- **Merging #478 had closed #479 and #480 by accident**: its commit message
-  said "Filed, not fixed: #479, #480", and GitHub reads "fixed: #479" as a
-  closing keyword. Both were reopened with a comment, then fixed below. The
-  rule is in CLAUDE.md's Conventions now.
+- Both services run `068f066`; the daemon's stop took about 1 s, with no
+  "still running" warning. #479 and #480 closed, and nothing else did.
 
-### PR #481 on `fix/479-480-sync-stop-bye`
+### PR #483 on `fix/365-embedded-images`
 
 | SHA | What |
 |---|---|
-| `322dfaa` | #479 and #480 |
-| `f9ee3fa` | this handoff, first version |
-| `0699d3c` | the review's fixes |
-| next | this handoff, updated |
+| `a4be437` | #365: the rule, the filter, the wire field, the backfill, the docs |
+| next | this handoff |
 
-- **#479:** `sync_mailbox` asks `should_stop` before each 50-message batch and
-  leaves at the checkpoint. Both daemon workers pass their stop event; the
-  one-shot CLI passes `None`. The "still running" warning is followed by one
-  per thread with its stack (file, line and function; no source text).
-- **#480:** a BYE during IDLE raises with the server's text, so the log and
-  the heartbeat's `last_error_msg` give the real reason. Ten early endings in
-  a row on one connection log one WARNING.
-- **The review found a mail-loss bug older than the PR** (since the first
-  commit): after a server renumbers a folder (UIDVALIDITY change), the
-  checkpoint started from the old numbering. A pass stopped after its first
-  batch then skipped everything not yet fetched, and a finished one skipped
-  new mail if the folder had become smaller. Nothing recorded it. Fixed; a
-  folder already hit is **not** repaired by the fix.
-- **Also from the review:** a BYE that comes only in the reply to `DONE` keeps
-  its text; after a BYE, and for an IDLE begun after a stop, replies are waited
-  for 5 s and not 60 s.
-- **Verification (DGX):** full suite `4997 passed, 2 skipped`; 15 mutations of
-  the first version and 11 of the review's fixes, each fails a test. mypy: only the known `imap_client.py:40`. Not run against
-  a real IMAP server: the BYE goes through a real `IMAPClient` against a local
-  socket server, the sync stop through the in-memory fake.
-- **Known limits:** one batch is not interruptible, so 50 large bodies on a
-  slow link can still outlast the grace; so can an extract or embed sweep. A
-  BYE whose text has an unbalanced `(` or `"` is logged as imapclient's
-  `ProtocolError`.
+- **What changed:** a part the HTML body shows through `<img src="cid:…">` is
+  marked `"embedded": true` when the message is stored, and `has_attachment`,
+  `has:attachment` and a hit's `has_attachments` skip it. On the DGX 2,560 of
+  7,686 matches held nothing else. `embedded` is also on each attachment entry
+  in the message detail and in the search `attachments` field; `api_minor` 8.
+- **`localmail backfill-embedded-attachments [--dry-run]`** marks stored
+  messages. Until it runs they count as before.
+- **Found while building it:** nh3 is quadratic in nesting depth and in
+  attributes per tag, and this parse runs during sync, so it is capped
+  (500,000 characters, 30,000 tags). The sanitizer itself, which runs when a
+  message is opened, is still uncapped (pre-existing; not filed).
+- **Verification (DGX):** full suite 5,061 passed, 2 skipped (two exact-shape
+  assertions failed in the full run and were updated and re-run after it); 19
+  mutations, each caught; mypy only the known `imap_client.py:40`. The
+  backfill was rehearsed on a copy of the live archive without raw bytes:
+  5.7 s, and a second run changed nothing. It has **not** run on a live
+  archive.
+
+### Codes next to punctuation: decided, left alone (#482)
+
+- You chose to leave it. Measured: it would take only an expression index (no
+  table rewrite, about 3 s), but most codes missed today are phone-bill lines
+  and inline-image ids. The numbers and the cheap design are in #482.
 
 ## What's next
 
-### 1. **Merge #481** (yours), then restart the DGX daemon
-- **Acceptance:** `gh pr checks 481` pass; merged; #479 and #480 closed and
-  nothing else (`gh issue list`); `/v1/version` shows the merge SHA after the
-  deploy commands below.
-- **Then:** `journalctl --user -u localmail-daemon | grep -A 40 -E "Stopping|Stopped|still running"`
-  after any later restart. The stack is in the lines after `still running`.
-- **Was mail ever lost to the renumbering bug?** `grep "uidvalidity changed"`
-  in the Mac's daemon logs. The DGX journal (from 2026-11-29) has none. For a
-  folder it names, set `mailboxes.uidnext` to 1 with the daemon stopped and
-  sync: the re-scan inserts only what is missing.
+### 1. **Merge #483** (yours), deploy the DGX, run the backfill
+- After the deploy commands below (they restart the daemon, which must come
+  first):
+  `~/.local/bin/uv run localmail backfill-embedded-attachments --dry-run`, then
+  without `--dry-run`.
+- **Acceptance:** `gh pr checks 483` pass; #365 closed and nothing else;
+  `/v1/version` shows `api_minor` 8 and the merge SHA; the dry run reports about
+  2,630 of 7,690 messages, about 2,560 with no other attachment; a second real
+  run reports 0; a `has_attachment` search no longer lists logo-only mail.
 
-### 2. **Deploy the Mac** (#476, #477, #478, and #481 once merged) (carried)
+### 2. **Deploy the Mac** (#476, #477, #478, #481, and #483 once merged)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
-  this one), `init-db`, start the daemon, restart serve.
-- **Acceptance:** `/v1/version` reports `api_minor` 7; `search-status` shows
+  this one), `init-db`, start the daemon, restart serve, then the backfill
+  from item 1 (the issue predicts about 3,356 of 16,819 with no other
+  attachment; a very different number needs explaining).
+- **Acceptance:** `/v1/version` reports `api_minor` 8; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
   total`. Nothing was measured there.
@@ -113,19 +107,18 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   fixture).
 - **`npm audit fix` in `gui/`** for #242 (vite dev server): `npm audit` clean,
   `npm test -- --run` and `npm run check` pass, lock-only diff.
+- **Was mail lost to the renumbering bug #481 fixed?** `grep "uidvalidity
+  changed"` in the Mac's daemon logs. The DGX journal has none. For a folder it
+  names, set `mailboxes.uidnext` to 1 with the daemon stopped and sync.
 
-### 3. **Decide: codes next to punctuation** (yours, then a small design)
-- `simple` reads `invoices/AB1234` or `AB1234.5` as one token, so the code
-  alone does not match. File names are already indexed twice for this (as
-  written, and split on punctuation, #426); attachment text and message bodies
-  are not.
-- **The cost:** the same treatment changes `attachment_chunks.fts`, so a new
-  migration (`0041`) with the same table rewrite and daemon stop as `0040`.
-  Message bodies (`fts_v2`) would be a much larger rewrite. Not filed as an
-  issue. If it goes ahead, doing it before the Mac takes `0040` saves the Mac
-  one of the two rewrites.
-- **Acceptance if done:** a code in `x/AB1234` and `AB1234.5` is found on both
-  sorts; `-AB1234` excludes it; the DGX sample's miss rate drops from 8%.
+### 3. **Show `embedded` in the GUI** (small; needs the Mac for npm)
+- The message view's attachment list still shows logos, because the Rust
+  `MessageAttachment` struct drops the new field. Add it with
+  `#[serde(default)]` and list embedded images apart, or hide them behind a
+  toggle.
+- **Acceptance:** a mail with a logo and a PDF lists the PDF first and the logo
+  as embedded; an older `serve` without the field still works; vitest, `npm run
+  check` and the cargo tests pass.
 
 ### 4. **Re-authorise `hherb-dmc`** (yours, browser; carried)
 - **Acceptance:** no new `crashed for hherb-dmc` in `daemon.err.log` after
@@ -134,13 +127,14 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   looked at; check the traceback before assuming it is the same cause.
 
 ### 5. **Other candidates**
-- **#285** (ruff in CI?), **#368**, **#369**, #365, #363, #459.
+- **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
+  in CI?), #363, #459, #482.
 - `HttpError::from_reqwest` still uses bare `is_timeout()` (carried).
 - `mypy` reports one error **on Linux only**: `imap_client.py:40`,
   `socket.TCP_KEEPALIVE` (a macOS-only name in typeshed). One `getattr` fixes it.
 - **Tell kastellan** (yours; carried): problem+json 400s on `/v1/search`,
-  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5, 6 and 7
-  features, #373 (`'` is literal), #378.
+  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5 to 8
+  features (8: `has_attachment` skips embedded images, #365), #373 (`'` is literal), #378.
 - **From #475** (none filed): the `-word` exclusion's array is computed once
   per arm; the Postgres container runs at defaults (`shared_buffers` 128 MB,
   `jit` on, 64 MB `/dev/shm`), yours to decide; docling-parse 7.24.1 raises
@@ -167,19 +161,20 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **docling deprecations in the suite:** `force_full_page_ocr` is
   deprecated (pydantic warning, docling 2.142); check whether our
   `_ocr_the_whole_page` or docling itself sets it before the next bump.
-- **Issues:** #369, #368, #365; #375; #357; #363, #285;
+- **Issues:** #369, #368; #375; #357; #363, #285;
   robustness #226, #225/#227, #200/#211, #206, #204, #25.
 
 ## Rulings made this session
 
-None by you. Mine, made while building:
-1. `sync_mailbox`'s `should_stop` is **required**, so a worker cannot forget it.
-2. A stop is asked for **between batches only**, not between messages: the
-   batch is the unit that is checkpointed.
-3. The early-ending threshold (10) is a **constant**, not a config key.
-4. `test_one_inbox_session_syncs_backlog_then_idles` sets its stop when IDLE
-   begins now. It set it before the session, and a stopped session no longer
-   syncs.
+Yours:
+1. **Codes next to punctuation: leave it** (#482).
+2. **#365 was the issue to build.**
+
+Mine, made while building:
+1. Only the embedded mark decides; there is **no size rule** for inline photos
+   (see the first open decision below).
+2. The two caps are **constants**, not config keys. Past them, images count.
+3. The mark is recomputed on every backfill run, so a stale one is dropped.
 
 **Deferred from #477's review** (minor; not fixed, not filed):
 - Arm 5 does not skip an alternative with no required term (`invoice OR
@@ -205,6 +200,12 @@ None by you. Mine, made while building:
 ## Open decisions & risks
 
 In this list #477 is merged; on the Mac it is not deployed yet.
+
+000000. **Inline photos stop counting as attachments (#483).** 49 of the
+        2,560 messages that drop out on the DGX hold an image over 1 MB (230
+        over 200 KB), probably photos a mail app put in the body. The rule in
+        #365 implies this. If you want them kept, a size threshold is a small
+        change plus a backfill re-run. `attachment_name:` finds them today.
 
 00000. **#477 changes how every search statement is planned**, not only
        the new ones: none is server-prepared any more and each retrieval
@@ -285,7 +286,7 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 8. **Always sync with `--extra mcp --extra extraction`.** On the DGX use
    `~/.local/bin/uv`. `uv sync --dry-run` is not read-only.
 9. **No ROADMAP.md.** That `/nextsession` step is a no-op.
-10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104, 0.5–3 in 105 and 1–2.5 in 107**
+10. **Load on the Mac was ~42 in sessions 100–101 and ~97 in 102, ~19 in 103; the DGX was ~2 in 104, 0.5–3 in 105, 1–2.5 in 107 and 1–5 in 108**
     (drugref and consensus pytest runs, not localmail). Check `uptime` before trusting any timing.
 
 ## Exact commands to resume
@@ -296,7 +297,7 @@ git fetch --prune origin                 # ALWAYS first
 git switch main && git pull --ff-only
 git log --oneline -1 origin/main         # THE authority
 gh pr list --state all --limit 4
-gh pr checks 481
+gh pr checks 483
 gh api 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' --jq '.[].number'
 gh issue list --limit 200 --json number --jq length
 
@@ -324,12 +325,12 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #481: 4997 passed, 2 skipped (session 107); Mac 4784 (session 102)
-# Faster (2:41 against ~5 min; one list took far longer than the others, so 8
-# would be better): split tests/test_*.py into 4 lists and run 4
-# pytest processes at once, each with its OWN database in LOCALMAIL_TEST_DSN
-# (create database localmail_shard_N; drop them afterwards). Never two on one.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 174 files
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #483: 5061 passed, 2 skipped (session 108); Mac 4784 (session 102)
+# Faster (2:07 on the DGX with 8; one shard took 122 s, the rest under 55):
+# split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
+# with its OWN database in LOCALMAIL_TEST_DSN (create database
+# localmail_shard_N; drop them afterwards). Never two on one.
+uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 176 files
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm test -- --run && npm run check   # 540, session 99

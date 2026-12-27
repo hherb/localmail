@@ -6,7 +6,7 @@
 > **One open PR: #481** on `fix/479-480-sync-stop-bye`, based on `main` at
 > `b7a45df`: a stop ends a folder sync after the batch in flight (#479), and a
 > server's BYE reason is reported (#480), **and this handoff**. No migration,
-> no config change. Not reviewed yet.
+> no config change. Reviewed on 2026-12-27; every finding is fixed in the PR.
 >
 > **The DGX runs `b7a45df`**, deployed this session. **The Mac does not**: it
 > still needs #476, #477 and #478 together, and it is not reachable from the
@@ -55,31 +55,47 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | SHA | What |
 |---|---|
 | `322dfaa` | #479 and #480 |
-| next | this handoff |
+| `f9ee3fa` | this handoff, first version |
+| `0699d3c` | the review's fixes |
+| next | this handoff, updated |
 
 - **#479:** `sync_mailbox` asks `should_stop` before each 50-message batch and
   leaves at the checkpoint. Both daemon workers pass their stop event; the
   one-shot CLI passes `None`. The "still running" warning is followed by one
-  per thread with its stack.
+  per thread with its stack (file, line and function; no source text).
 - **#480:** a BYE during IDLE raises with the server's text, so the log and
   the heartbeat's `last_error_msg` give the real reason. Ten early endings in
   a row on one connection log one WARNING.
-- **Verification (DGX):** full suite `4982 passed, 2 skipped`; 15 mutations of the new code,
-  each fails a test. mypy: only the known `imap_client.py:40`. Not run against
+- **The review found a mail-loss bug older than the PR** (since the first
+  commit): after a server renumbers a folder (UIDVALIDITY change), the
+  checkpoint started from the old numbering. A pass stopped after its first
+  batch then skipped everything not yet fetched, and a finished one skipped
+  new mail if the folder had become smaller. Nothing recorded it. Fixed; a
+  folder already hit is **not** repaired by the fix.
+- **Also from the review:** a BYE that comes only in the reply to `DONE` keeps
+  its text; after a BYE, and for an IDLE begun after a stop, replies are waited
+  for 5 s and not 60 s.
+- **Verification (DGX):** full suite `4997 passed, 2 skipped`; 15 mutations of
+  the first version and 11 of the review's fixes, each fails a test. mypy: only the known `imap_client.py:40`. Not run against
   a real IMAP server: the BYE goes through a real `IMAPClient` against a local
   socket server, the sync stop through the in-memory fake.
 - **Known limits:** one batch is not interruptible, so 50 large bodies on a
-  slow link can still outlast the grace. A BYE that arrives in the reply to
-  `DONE` itself (a narrow race) still reads as `socket error: EOF`.
+  slow link can still outlast the grace; so can an extract or embed sweep. A
+  BYE whose text has an unbalanced `(` or `"` is logged as imapclient's
+  `ProtocolError`.
 
 ## What's next
 
-### 1. **Review and merge #481** (yours), then restart the DGX daemon
+### 1. **Merge #481** (yours), then restart the DGX daemon
 - **Acceptance:** `gh pr checks 481` pass; merged; #479 and #480 closed and
   nothing else (`gh issue list`); `/v1/version` shows the merge SHA after the
   deploy commands below.
-- **Then:** `journalctl --user -u localmail-daemon | grep -E "Stopping|Stopped|still running"`
-  after any later restart. A `still running` line now comes with the stack.
+- **Then:** `journalctl --user -u localmail-daemon | grep -A 40 -E "Stopping|Stopped|still running"`
+  after any later restart. The stack is in the lines after `still running`.
+- **Was mail ever lost to the renumbering bug?** `grep "uidvalidity changed"`
+  in the Mac's daemon logs. The DGX journal (from 2026-11-29) has none. For a
+  folder it names, set `mailboxes.uidnext` to 1 with the daemon stopped and
+  sync: the re-scan inserts only what is missing.
 
 ### 2. **Deploy the Mac** (#476, #477, #478, and #481 once merged) (carried)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
@@ -308,8 +324,9 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX with #481: 4982 passed, 2 skipped (session 107); Mac 4784 (session 102)
-# Faster (2:13 against ~5 min): split tests/test_*.py into 4 lists and run 4
+unset VIRTUAL_ENV && uv run pytest -q              # DGX with #481: 4997 passed, 2 skipped (session 107); Mac 4784 (session 102)
+# Faster (2:41 against ~5 min; one list took far longer than the others, so 8
+# would be better): split tests/test_*.py into 4 lists and run 4
 # pytest processes at once, each with its OWN database in LOCALMAIL_TEST_DSN
 # (create database localmail_shard_N; drop them afterwards). Never two on one.
 uvx mypy --python-executable .venv/bin/python src/localmail   # Mac: Success. Linux: 1 error (imap_client.py:40), 174 files

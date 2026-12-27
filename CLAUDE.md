@@ -7148,6 +7148,15 @@ for the full design.
       shown image over 1 MB, 6 through an image the body does not show, 4
       through a PNG sent as `application/octet-stream` with no file name
       (the #365 rule reads type and name, never the bytes).
+    - **The real run on the DGX matched the dry run**: 7,122 parts on 2,122
+      messages, 649 blobs, 87,769,429 bytes, 22 newly counting; a second run
+      stored 0. Blob rows, entry counts and the files on disk were checked
+      against those numbers afterwards.
+    - **`backfill-embedded-attachments` must not be re-run after it (#487,
+      open).** That command reads the blob row's type, so it would drop the
+      mark from the 23 nameless nested images (15 messages) the bullet above
+      describes, and they would count as attachments. Found by its dry run
+      on the DGX after the nested backfill.
     - **A nameless part is stored as `attachment`** (the top-level rule,
       unchanged), so 313 more DGX messages match the one-word query
       `attachment` through the file-name index (184 did before).

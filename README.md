@@ -179,6 +179,7 @@ what you want *is* the state of the install.
 | `localmail retry-failed-fetches [--account NAME] [--forget] [--older-than-days N] [--dry-run]` | Rewind the affected folders so the next sync re-fetches them; `--forget` drops the records instead. Records clear when the message arrives, so the command is safely re-runnable. |
 | `localmail backfill-internal-date [--account NAME] [--refetch] [--no-ssl]` | Fill `messages.internal_date` from the server's IMAP `INTERNALDATE` (body-free FETCHes). Without `--refetch` only NULL rows are filled; with it every row is re-read and overwritten, which repairs dates stored before #415 (see [Browse & search pagination](#browse--search-pagination)). Covers the live DB accounts; paused accounts only when named with `--account`. Exits 1 when a mailbox could not be read. |
 | `localmail backfill-embedded-attachments [--dry-run]` | Mark images embedded in the HTML body on messages stored before the upgrade to `api_minor` 8, so they stop counting as attachments. Needed once; restart the daemon on the new version first. Database only, safe to interrupt and re-run (6 s for a 40k-message archive). |
+| `localmail backfill-nested-attachments [--dry-run]` | Store the images that sit beside the HTML body in a nested `multipart/related` on messages stored before [#484](https://github.com/hherb/localmail/issues/484) was fixed, so the message view can show them. Needed once; restart the daemon on the new version first. Re-reads every stored mail, writes the missing parts to the blob tree and appends them to the message, so existing attachments keep their index. Safe to interrupt and re-run. A dry run over a 40k-message, 9 GB archive took 2 min 20 s and found 7,122 parts on 2,122 messages, 88 MB of new blobs. |
 | `localmail import PATH --account NAME --kind mbox\|maildir` | Import an mbox file or maildir directory into an existing `archive` account, synchronously. See [Importing archive mail](#importing-archive-mail). |
 | `localmail migrate-secrets [--dry-run]` | Copy every account's secrets from the OS keyring into the file backend, for headless hosts. `--dry-run` previews. See [Headless secret storage](#headless-secret-storage). |
 | `localmail sweep-blob-temps [--dry-run] [--max-age-seconds S]` | Delete attachment temp files a hard kill stranded in the blob tree. |
@@ -1162,10 +1163,12 @@ so a message with nothing else has no attachments. A shown image over 1 MB
 still counts, since that is usually a photo a mail app placed in the body, and
 so does anything that is not an image by its type or file name. An embedded
 image is listed with `"embedded": true` and is downloadable, and
-`attachment_name` still finds it. Only direct children of the mail's top-level
-part are stored: an image nested deeper (a `multipart/related` inside
-`multipart/alternative`) is neither listed nor counted
-([#484](https://github.com/hherb/localmail/issues/484)). A `cid:` reference in
+`attachment_name` still finds it. The parts beside the HTML body in a
+`multipart/related` are stored wherever that container sits (inside
+`multipart/alternative` or `multipart/mixed` too, the shape most mail clients
+send), after the mail's other parts; messages stored before
+[#484](https://github.com/hherb/localmail/issues/484) was fixed gain them from
+`localmail backfill-nested-attachments`. A `cid:` reference in
 CSS or in a `background` attribute is not recognised and leaves the image
 counted, as does an unusually large HTML body (over 500,000 characters, 30,000
 tags or 20,000 distinct words). Messages stored before the upgrade count as

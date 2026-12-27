@@ -160,6 +160,7 @@ uv run localmail extract-backfill              # one-shot extraction backfill fo
 uv run localmail lang-backfill [--retry-declined] [--relabel [--yes]]  # one-shot body_lang detection
 uv run localmail backfill-internal-date [--account N] [--refetch]  # IMAP INTERNALDATE: NULL rows, or all (#415 repair)
 uv run localmail backfill-embedded-attachments [--dry-run]  # mark images shown in the HTML body on old rows (#365)
+uv run localmail backfill-nested-attachments [--dry-run]  # store images nested beside the HTML body on old rows (#484)
 uv run localmail list-failed-extractions [--limit K]   # show blobs extraction skipped
 uv run localmail retry-failed-extractions      # re-attempt every failed extraction
 uv run localmail list-failed-fetches [--account N] [--limit K]   # UIDs whose BODY[] sync gave up on
@@ -887,6 +888,9 @@ src/localmail/
   embedded_images.py # pure: mark_embedded / is_embedded — an image the HTML
                     #   body shows is not an attachment (#365)
   embedded_backfill.py # the same mark for rows stored before #365
+  related_parts.py  # pure: nested_related_parts — the parts beside the HTML
+                    #   body in a multipart/related below the top level (#484)
+  nested_backfill.py # appends those parts to rows stored before #484
   blob_temps.py     # writer temp naming (new_temp_path) + its collector (sweep_blob_temps) (#237)
   fetch_retry.py    # bounded BODY[] hold (#222A) + give-up tombstones/rewind planner (#239)
   uids.py           # pure UID arithmetic: archive allocation, checkpoint clamp,
@@ -7000,9 +7004,11 @@ for the full design.
     it through `<img src="cid:…">`, and it is at most 1 MB: 2,506 of the 7,686
     DGX messages with stored parts hold nothing else (3,356 of 16,819 on the
     Mac by the issue's count, which knew no size limit).
-    - **Only stored parts reach the rule (#484).** `iter_attachments()` walks
-      the top-level part's direct children, so an image in a `related` nested
-      in `alternative` or `mixed` is not stored, listed or shown at all.
+    - **Only stored parts reach the rule, and since #484 the nested ones are
+      stored** (see "Parts beside the HTML body" below). Until then
+      `iter_attachments()`, which walks the top-level part's direct children,
+      was all the parser read, so an image in a `related` nested in
+      `alternative` or `mixed` was not stored, listed or shown at all.
     - **Neither a `Content-ID` nor `Content-Disposition` decides it.** 2,033 of
       9,228 PDFs on the Mac carry an unreferenced Content-ID, and clients send
       shown images as `attachment` or with no disposition.
@@ -7051,7 +7057,51 @@ for the full design.
       6 s for 40k messages; restart the daemon first, or an old one keeps
       storing unmarked rows). Until then they count as before.
     - **The GUI ignores `embedded`** (its Rust struct drops it), so its
-      attachment strip still lists logos.
+      attachment strip still lists logos — more of them since #484.
+  - **Parts beside the HTML body in a nested `multipart/related` are stored
+    (#484).** The pure
+    [src/localmail/related_parts.py](src/localmail/related_parts.py)`::nested_related_parts`
+    returns, for every `related` between the top level and the HTML body, each
+    part but its root (the stdlib's `iter_attachments()` on that container,
+    so `start` is honoured). By a dry run on the DGX, 2,122 of 40,278
+    messages gain 7,122 parts: 649 new blobs, 88 MB.
+    - **Nested parts come last, and nothing else about the message changes.**
+      Entries are addressed by position (slice D), and the backfill for old
+      mail can only append, so the parser appends too. For the same reason
+      the `{attachments only}` placeholder still reads the top-level parts
+      alone: a new message and a backfilled one must be stored alike. Pinned
+      by `test_an_old_message_ends_up_stored_exactly_as_a_new_one`.
+    - **Only a `related` on the way to the body, and only its leaves.** A
+      part in a nested `mixed` is not this rule's (see #485), an attached
+      mail is never entered, and the top level is skipped because the stdlib
+      already yields it. A nested part whose headers the stdlib cannot read
+      fails the message like a top-level one (`failed_messages`); the DGX
+      dry run met none. The walk is iterative: it enters branches the
+      stdlib's body search does not.
+    - **Measured against the 5,287 DGX messages whose body shows a `cid:`
+      image:** 2,761 missed at least one before, 753 after. Of those, 726
+      name an image that is in no part of the mail (replies quoting a
+      stripped image), and 27 are #485's.
+    - **`localmail backfill-nested-attachments [--dry-run]`**
+      ([src/localmail/nested_backfill.py](src/localmail/nested_backfill.py))
+      re-reads every message's `raw_bytes` (2 min 20 s on the DGX), stores
+      the missing parts through the writer's own `entry_for`/`store_blob`,
+      appends them and recomputes the `embedded` mark on that message.
+      `entries_to_append` is a multiset difference on `(filename, sha256,
+      content_id)`, which is what makes a re-run a no-op. A mail the parser
+      now raises on is logged, counted and left alone.
+    - **A nested part is judged by its own MIME type, not the blob row's.**
+      The row keeps the type of whichever mail brought the bytes first; 15
+      DGX messages carry a nameless nested PNG first stored as `text/plain`,
+      and by the row they would have started counting as attachments. Found
+      by the live dry run, not by a test.
+    - **22 DGX messages newly count as having attachments**: 12 through a
+      shown image over 1 MB, 6 through an image the body does not show, 4
+      through a PNG sent as `application/octet-stream` with no file name
+      (the #365 rule reads type and name, never the bytes).
+    - **A nameless part is stored as `attachment`** (the top-level rule,
+      unchanged), so 313 more DGX messages match the one-word query
+      `attachment` through the file-name index (184 did before).
   - **`false`:** `has_attachment: false` compiles to the DSL
     `has:no-attachment`. Any other `has:` value, and the contradictory pair,
     raise `QueryParseError`. An unknown value used to vanish from the query,

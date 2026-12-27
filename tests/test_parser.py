@@ -9,7 +9,12 @@ from email.message import EmailMessage
 
 import pytest
 
-from localmail.parser import _decode_part_text, normalize_message_id, parse_message
+from localmail.parser import (
+    _decode_part_text,
+    normalize_message_id,
+    parse_message,
+    parse_nested_attachments,
+)
 
 from . import _eml
 
@@ -321,3 +326,64 @@ def test_an_unparsable_header_keeps_its_raw_value_and_leaves_others_intact(monke
 
     assert p.headers["Message-Id"] == ["<>"]
     assert p.headers["From"] == ["alice@example.com"]
+
+
+# --- #484: parts of a nested multipart/related ------------------------------
+
+
+def _names(p) -> list[tuple[str, bool]]:
+    return [(a.filename, a.nested) for a in p.attachments]
+
+
+def test_an_image_in_a_nested_related_is_captured():
+    """``alternative[text, related[html, logo]]``: the stdlib yields no
+    attachment at all for it, so the reading pane had nothing to show."""
+    p = parse_message(_eml.html_nested_related())
+    assert _names(p) == [("logo.png", True)]
+    att = p.attachments[0]
+    assert (att.content_id, att.mime_type, att.payload) == (
+        "logo@x", "image/png", _eml.NESTED_LOGO_BYTES)
+
+
+def test_nested_parts_come_after_the_top_level_ones():
+    """Stored entries are addressed by position
+    (``/v1/messages/{id}/attachments/{index}``), and the backfill for old mail
+    can only append. A new message must get the same order."""
+    p = parse_message(_eml.html_nested_related(with_pdf=True))
+    assert _names(p) == [("invoice.pdf", False), ("logo.png", True)]
+
+
+def test_a_top_level_related_part_is_captured_once_and_is_not_nested():
+    p = parse_message(_eml.html_related_logo_only())
+    assert _names(p) == [("logo.png", False)]
+
+
+def test_nested_parts_do_not_make_a_message_attachments_only():
+    """The placeholder subject and body are for mail that is *only*
+    attachments. An HTML mail with a logo has a body, and the backfill for
+    old mail appends entries without touching ``subject``/``body_text`` — so
+    the parser must not either, or the same mail would be stored differently
+    depending on when it arrived."""
+    raw = _eml.html_nested_related(with_text=False)
+    msg = email.message_from_bytes(raw, _class=EmailMessage, policy=email.policy.default)
+    del msg["Subject"]
+    p = parse_message(msg.as_bytes())
+    assert _names(p) == [("logo.png", True)]
+    assert p.subject is None
+    assert p.body_text is None
+    assert "cid:logo@x" in (p.body_html or "")
+
+
+@pytest.mark.parametrize("raw", [
+    _eml.html_nested_related(),
+    _eml.html_nested_related(with_pdf=True),
+    _eml.html_nested_related(with_text=False),
+    _eml.html_related_logo_only(),
+    _eml.html_with_mixed_parts(),
+    _eml.plain(),
+])
+def test_the_backfill_s_parse_gives_exactly_the_nested_attachments(raw):
+    """``nested_backfill`` appends what this returns to a stored message, so
+    it must be the nested parts and no top-level one."""
+    assert parse_nested_attachments(raw) == [
+        a for a in parse_message(raw).attachments if a.nested]

@@ -934,6 +934,44 @@ def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None
                    "HTML body too large to check")
 
 
+@main.command("backfill-nested-attachments")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would be stored without writing anything.")
+@click.pass_context
+def backfill_nested_attachments_cmd(ctx: click.Context, dry_run: bool) -> None:
+    """Store images nested beside the HTML body on messages already stored.
+
+    Needed once after the upgrade that fixed #484: until then the message view
+    cannot show an image that sits in a multipart/related below the top level.
+    Re-reads every stored mail, writes the missing parts to the blob tree and
+    appends them to the message; existing attachments keep their positions.
+    Safe to interrupt and re-run. Restart the daemon on the new version first,
+    or it keeps storing messages without them.
+    """
+    from localmail import nested_backfill
+    cfg = load_config(ctx.obj["config_path"])
+    with psycopg.connect(cfg.database.dsn) as conn:
+        try:
+            result = nested_backfill.backfill_nested(
+                conn, root=cfg.attachments.root, dry_run=dry_run)
+        except DB_CONTENTION_ERRORS as e:
+            raise click.ClickException(
+                f"stopped on database contention ({type(e).__name__}: "
+                f"{e.diag.message_primary or e}); finished batches are kept; "
+                "re-run backfill-nested-attachments") from e
+    click.echo(
+        f"{'would store' if dry_run else 'stored'} {result.parts} nested parts on "
+        f"{result.changed} of {result.scanned} messages; "
+        f"new blobs: {result.new_blobs} ({result.new_bytes} bytes)"
+    )
+    if result.newly_with_attachments:
+        click.echo("messages that now count as having attachments: "
+                   f"{result.newly_with_attachments}")
+    if result.unparsable:
+        click.echo("messages that could not be parsed, left as they were: "
+                   f"{result.unparsable} (see the log)")
+
+
 @main.command("run")
 @click.option("--no-ssl", is_flag=True, default=False,
               help="Disable TLS — for local-test IMAP servers only.")

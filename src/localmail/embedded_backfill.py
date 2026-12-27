@@ -44,7 +44,7 @@ class EmbeddedBackfill:
     too_large: int
 
 
-def _blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
+def stored_blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
     """The blob rows the entries name, by lower-case hex. A malformed hash, or
     one with no blob row, is absent."""
     wanted: set[bytes] = set()
@@ -76,7 +76,7 @@ def backfill_embedded(
         with conn.cursor() as cur:
             cur.execute(_NEXT_BATCH_SQL, (last_id, BATCH_ROWS))
             batch = cur.fetchall()
-            blobs = _blobs(cur, (e for _, entries, _ in batch for e in entries))
+            blobs = stored_blobs(cur, (e for _, entries, _ in batch for e in entries))
             for message_id, entries, body_html in batch:
                 marked = mark_embedded(entries, body_html, blobs=blobs)
                 scanned += 1

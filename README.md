@@ -1163,7 +1163,8 @@ so a message with nothing else has no attachments. A shown image over 1 MB
 still counts, since that is usually a photo a mail app placed in the body, and
 so does anything that is not an image by its type or file name. An embedded
 image is listed with `"embedded": true` and is downloadable, and
-`attachment_name` still finds it. The parts beside the HTML body in a
+`attachment_name` still finds it. The desktop GUI lists the files and keeps
+embedded images behind a "Show N embedded images" toggle. The parts beside the HTML body in a
 `multipart/related` are stored wherever that container sits (inside
 `multipart/alternative` or `multipart/mixed` too, the shape most mail clients
 send), after the mail's other parts; messages stored before

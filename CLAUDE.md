@@ -3368,8 +3368,30 @@ exactly `pypdf` 6.21.4 → 7.4.2, `filelock` 4.2.4 → 4.7.0 and `sqlparse`
   - **#245 (Pillow <= 13.0.0)** has no fixed release. It needs `ImageMath`
     division on a crafted TIFF; `grep -rn ImageMath src/` is empty.
   - **#242 (vite, dev server)** needs `npm audit fix`; the DGX has no Node.
+    (**Done in #486**, see the npm round below; the DGX has Node since.)
   - **#115 and #198–#200 (rustls) are open again** although the lock still
     holds 0.23.46 and they were dismissed in November. Stale; not chased.
+
+**The npm round in #486 (Dependabot #242) cleared `npm audit` in `gui/`, and
+one of its three bumps is a major.**
+
+- **`npm audit fix`, lock only:** vite 8.3.4 → 8.4.6 (the network-exposed dev
+  server, rated critical; dev-server only) with rolldown 1.2.14 → 1.6.0, and
+  ws 8.21.0 → 8.23.4.
+- **`jsdom ^31.3.0`** (was `^25`), for parse5 8.1.1. `npm audit fix` will not
+  cross a major, so this one is declared. It is the vitest environment and
+  never ships.
+  - **jsdom 31 has its own `URL.createObjectURL`, and it refuses the Blob the
+    components build.** Under vitest the `Blob` global is Node's, and jsdom's
+    function accepts only its own (`Cannot read properties of undefined
+    (reading '_buffer')`). `AttachmentPreviewModal.test.ts` stubbed it only
+    when missing, so four tests failed; it stubs it always now.
+  - **It needs Node `^22.22.2`, `^24.15.0` or `>=26`.** CI installs 22; check
+    the Mac's Node before running the GUI tests there.
+- **The DGX can run every GUI check since this round:** Node 22.24.0 under
+  `~/.local`, and the webkit/gtk development libraries. `npm run check`,
+  `npm test`, `cargo test --locked` and `cargo clippy --all-targets` all run
+  there.
 
 **Acceptance eval harness**: `tests/acceptance/run_recall_eval.py` seeds the
 synthetic multilingual corpus, runs the embed worker, and reports recall@K +
@@ -7056,8 +7078,18 @@ for the full design.
     - **Old rows need `localmail backfill-embedded-attachments` once** (about
       6 s for 40k messages; restart the daemon first, or an old one keeps
       storing unmarked rows). Until then they count as before.
-    - **The GUI ignores `embedded`** (its Rust struct drops it), so its
-      attachment strip still lists logos — more of them since #484.
+    - **The GUI keeps embedded images behind a toggle** (#486; it used to
+      ignore `embedded`, its Rust struct dropping the field). The pure
+      `gui/src/lib/attachment_groups.ts::groupAttachments` splits the list
+      (only a literal `true` is embedded, so an older `serve` lists
+      everything, as before), and `AttachmentsStrip` shows the files plus a
+      "Show N embedded images" button, collapsed again for each message.
+      - **Rows are keyed on the entry's position, not its `sha256`.** A mail
+        that uses one image twice has two entries with one hash, and Svelte
+        refuses a duplicate key; #484 makes that shape common.
+      - **The Rust field is `#[serde(default)]` and is serialised**, pinned
+        in `commands/messages.rs`: every frontend test mocks the Tauri
+        command, so a dropped field passes vitest (#278's shape).
   - **Parts beside the HTML body in a nested `multipart/related` are stored
     (#484).** The pure
     [src/localmail/related_parts.py](src/localmail/related_parts.py)`::nested_related_parts`
@@ -7857,6 +7889,9 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
   Like `search_paging.ts`, **no rule there inspects the query** — the server
   decides "textless" only after lifting filter operators out, so reproducing
   `parse_query` in the client is the thing both files exist to avoid.
+  `lib/attachment_groups.ts` (`groupAttachments`/`embeddedToggleLabel`) is
+  the fifth: which attachment entries are files and which are images the
+  body shows (#365, #486).
 - **The snippet is rendered as text; there is no `{@html}` sink on it
   (#391).** `MessageListRow` used to render `{@html sanitizeSnippet(snippet)}`
   — an allowlist restoring bare `<mark>`/`</mark>` through an otherwise-total

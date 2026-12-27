@@ -903,6 +903,37 @@ def backfill_internal_date_cmd(
         )
 
 
+@main.command("backfill-embedded-attachments")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would change without writing anything.")
+@click.pass_context
+def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None:
+    """Mark images embedded in the HTML body on messages already stored.
+
+    Needed once after the upgrade to api_minor 8: until then those messages still
+    count as having attachments. Reads and writes the database only, and is
+    safe to interrupt and re-run. Restart the daemon on the new version first,
+    or it keeps storing messages without the mark.
+    """
+    from localmail.embedded_backfill import backfill_embedded
+    with psycopg.connect(_dsn(ctx)) as conn:
+        try:
+            result = backfill_embedded(conn, dry_run=dry_run)
+        except DB_CONTENTION_ERRORS as e:
+            raise click.ClickException(
+                f"stopped on database contention ({type(e).__name__}: "
+                f"{e.diag.message_primary or e}); finished batches are kept; "
+                "re-run backfill-embedded-attachments") from e
+    click.echo(
+        f"{'would update' if dry_run else 'updated'} the embedded-image mark on "
+        f"{result.changed} of {result.scanned} messages with stored parts; "
+        f"{result.only_embedded} have no other attachment"
+    )
+    if result.too_large:
+        click.echo(f"{result.too_large} left as attachments: "
+                   "HTML body too large to check")
+
+
 @main.command("run")
 @click.option("--no-ssl", is_flag=True, default=False,
               help="Disable TLS — for local-test IMAP servers only.")

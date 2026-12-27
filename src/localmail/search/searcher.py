@@ -83,7 +83,7 @@ from localmail.search.date_keyset import (
     keyset_clause,
     needs_undated_top_up,
 )
-from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
+from localmail.search.attachment_presence import EMBEDDED_ENTRY_SQL, HAS_ATTACHMENT_SQL
 
 
 def _msg_date(item: dict) -> datetime | None:
@@ -136,20 +136,20 @@ def _date_sort_key(item: dict) -> tuple[int, datetime]:
 # no CHECK (see `attachment_presence`), and `decode` raises on non-hex. A
 # non-object entry is kept (all NULL) so list positions stay the attachment
 # indexes, and a non-string name or hash reads as NULL, not as its JSON text.
-_MESSAGE_ATTACHMENTS_SQL = """
+_MESSAGE_ATTACHMENTS_SQL = f"""
 SELECT m.id,
        CASE WHEN jsonb_typeof(e.att -> 'filename') = 'string'
             THEN e.att ->> 'filename' END,
        CASE WHEN jsonb_typeof(e.att -> 'sha256') = 'string'
             THEN e.att ->> 'sha256' END,
-       b.mime_type, b.size_bytes
+       b.mime_type, b.size_bytes, {EMBEDDED_ENTRY_SQL}
 FROM messages m
 CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(m.attachments) = 'array'
          THEN m.attachments ELSE '[]'::jsonb END
 ) WITH ORDINALITY AS e(att, ord)
 LEFT JOIN attachment_blobs b ON b.sha256 = CASE
-    WHEN e.att ->> 'sha256' ~ '^[0-9a-fA-F]{64}$'
+    WHEN e.att ->> 'sha256' ~ '^[0-9a-fA-F]{{64}}$'
     THEN decode(e.att ->> 'sha256', 'hex') END
 WHERE m.id = ANY(%s)
 ORDER BY m.id, e.ord
@@ -695,23 +695,26 @@ class Searcher:
         """Every attachment each message carries, in stored order (#426).
 
         Entries have the ``GET /v1/messages/{id}`` shape: ``filename``,
-        ``sha256``, ``content_type``, ``size``, the last two ``None`` when no
-        blob row matches. A message with none maps to ``[]``. One query.
+        ``sha256``, ``content_type``, ``size`` (the last two ``None`` when no
+        blob row matches) and ``embedded``. A message with none maps to ``[]``.
+        One query.
 
         Applies no ACL: the caller must pass only ids it may read — in
         practice a page of hits, which the search that produced them has
         already scoped. A malformed stored entry (the column has no CHECK)
-        keeps its position as an all-``None`` entry, so entry *i* is still
-        ``/v1/messages/{id}/attachments/{i}``, rather than failing the page.
+        keeps its position as an entry of ``None``s, not embedded, so entry
+        *i* is still ``/v1/messages/{id}/attachments/{i}``, rather than
+        failing the page.
         """
         out: dict[int, list[dict[str, Any]]] = {mid: [] for mid in message_ids}
         if not message_ids:
             return out
         with self._pool.connection() as conn, conn.cursor() as cur:
             cur.execute(_MESSAGE_ATTACHMENTS_SQL, (message_ids,))
-            for mid, filename, sha, mime, size in cur.fetchall():
+            for mid, filename, sha, mime, size, embedded in cur.fetchall():
                 out[mid].append({"filename": filename, "sha256": sha,
-                                 "content_type": mime, "size": size})
+                                 "content_type": mime, "size": size,
+                                 "embedded": embedded})
         return out
 
     def message_local_dates(

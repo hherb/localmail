@@ -34,6 +34,7 @@ DSN_CONSUMING_COMMANDS = [
     "extract-backfill",
     "embed-backfill",
     "lang-backfill",
+    "backfill-embedded-attachments",
     "search-status",
     "estimate-upgrade",
     "list-failed-embeddings",

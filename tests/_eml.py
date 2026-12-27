@@ -133,3 +133,43 @@ def html_with_inline_image() -> bytes:
         disposition="inline",
     )
     return msg.as_bytes()
+
+
+def html_with_mixed_parts() -> bytes:
+    """An Outlook-style mail (#365): a logo sent as ``attachment`` that the
+    body shows, a background image it names only in CSS, and a PDF whose
+    Content-ID nothing refers to."""
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Report"
+    msg["Date"] = "Wed, 15 Jan 2025 09:30:00 +0000"
+    msg["Message-Id"] = "<mixed-parts@example.com>"
+    msg.set_content("plain text fallback")
+    msg.add_alternative(
+        '<html><body style="background:url(cid:paper@x)">'
+        '<img src="cid:logo@x"></body></html>',
+        subtype="html",
+    )
+    for name, subtype, cid in (("logo.png", "png", "logo@x"),
+                               ("paper.png", "png", "paper@x")):
+        msg.add_attachment(name.encode(), maintype="image", subtype=subtype,
+                           filename=name, cid=f"<{cid}>")
+    msg.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf",
+                       filename="report.pdf", cid="<pdf@x>")
+    return msg.as_bytes()
+
+
+def html_related_logo_only() -> bytes:
+    """The usual shape of a mail with nothing but a logo: a top-level
+    ``multipart/related`` holding the HTML and the image."""
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Hello"
+    msg["Date"] = "Wed, 15 Jan 2025 09:30:00 +0000"
+    msg["Message-Id"] = "<logo-only@example.com>"
+    msg.set_content('<p>Hi</p><img src="cid:logo@x">', subtype="html")
+    msg.add_related(b"logo", maintype="image", subtype="png",
+                    filename="logo.png", cid="<logo@x>")
+    return msg.as_bytes()

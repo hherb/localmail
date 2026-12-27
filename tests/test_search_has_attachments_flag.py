@@ -24,6 +24,8 @@ from localmail.search.searcher import Searcher, SearchResult
 from localmail.serve.app import create_app
 
 _PDF = '[{"filename": "e-ticket.pdf", "sha256": "' + "cd" * 32 + '"}]'
+#: Its only part is an image the HTML body shows (#365).
+_LOGO = '[{"filename": "logo.png", "content_id": "l", "embedded": true}]'
 
 
 class _Embedder:
@@ -56,7 +58,8 @@ def _seed(conn: psycopg.Connection) -> tuple[int, dict[str, int]]:
     survived the whole suite there. Every rule agrees on ``[]`` and on a
     one-PDF array, so only this row can tell them apart.
     """
-    shapes = [("ticket", _PDF), ("lunch", "[]"), ("malformed", "{}")]
+    shapes = [("ticket", _PDF), ("lunch", "[]"), ("malformed", "{}"),
+              ("logo", _LOGO)]
     ids: dict[str, int] = {}
     with conn.cursor() as cur:
         cur.execute("INSERT INTO accounts (name, email_address, imap_host, auth_method)"
@@ -110,6 +113,7 @@ def test_the_date_walk_flags_the_message(db_dsn, db_conn) -> None:
         pool.close()
     assert {r.message_id: r.has_attachments for r in page.results} == {
         ids["ticket"]: True, ids["lunch"]: False, ids["malformed"]: False,
+        ids["logo"]: False,
     }
 
 
@@ -126,12 +130,13 @@ def test_the_hybrid_path_flags_the_message_not_the_matched_chunk(db_dsn, db_conn
         pool.close()
     assert page.sort_applied == "rank"
     by_id = {r.message_id: r for r in page.results}
-    assert set(by_id) == {ids["ticket"], ids["lunch"], ids["malformed"]}
+    assert set(by_id) == set(ids.values())
     # The old rule read the matched chunk, and no chunk here is an attachment's.
     assert by_id[ids["ticket"]].matched_chunk_table != "attachment_chunks"
     assert by_id[ids["ticket"]].has_attachments is True
     assert by_id[ids["lunch"]].has_attachments is False
     assert by_id[ids["malformed"]].has_attachments is False
+    assert by_id[ids["logo"]].has_attachments is False
 
 
 def test_the_flag_reaches_the_wire_through_the_real_route(
@@ -153,7 +158,8 @@ def test_the_flag_reaches_the_wire_through_the_real_route(
         pool.close()
     assert r.status_code == 200, r.text
     got = {int(h["message_id"]): h["has_attachments"] for h in r.json()["results"]}
-    assert got == {ids["ticket"]: True, ids["lunch"]: False, ids["malformed"]: False}
+    assert got == {ids["ticket"]: True, ids["lunch"]: False,
+                   ids["malformed"]: False, ids["logo"]: False}
 
 
 @pytest.mark.parametrize("free_text", ["", "Berlin"])

@@ -176,7 +176,8 @@ def test_tool_get_message_attachment_carries_content_type_and_size(db_conn):
     )
     assert msg["attachments"] == [
         {"filename": "booking.pdf", "sha256": sha_hex,
-         "content_type": "application/pdf", "size": 84213}
+         "content_type": "application/pdf", "size": 84213,
+         "embedded": False}
     ]
 
 

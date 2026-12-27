@@ -144,3 +144,39 @@ def test_write_attachments_omits_content_id_for_regular_attachment(
 
     assert len(rows) == 1
     assert "content_id" not in rows[0]
+
+
+def test_write_attachments_marks_only_images_the_body_shows(db_conn, tmp_path: Path):
+    """#365: by the body's reference, not by Content-Disposition or by having
+    a Content-ID."""
+    rows = write_attachments(
+        db_conn, parse_message(_eml.html_with_mixed_parts()), root=tmp_path)
+    db_conn.commit()
+    assert {r["filename"]: r.get("embedded") for r in rows} == {
+        "logo.png": True, "paper.png": None, "report.pdf": None}
+    assert all("embedded" in r for r in rows if r["filename"] == "logo.png")
+
+
+def test_write_attachments_leaves_a_shown_photo_unmarked(
+    db_conn, tmp_path: Path, monkeypatch,
+):
+    """Judged by the decoded payload's length."""
+    parsed = parse_message(_eml.html_with_mixed_parts())
+    logo = next(a for a in parsed.attachments if a.filename == "logo.png")
+    monkeypatch.setattr(
+        "localmail.embedded_images.MAX_EMBEDDED_IMAGE_BYTES", len(logo.payload))
+    assert write_attachments(db_conn, parsed, root=tmp_path)[0].get("embedded") is True
+    logo.payload += b"x"
+    assert "embedded" not in write_attachments(db_conn, parsed, root=tmp_path)[0]
+    db_conn.commit()
+
+
+def test_write_attachments_marks_a_logo_whose_bytes_are_already_stored(
+    db_conn, tmp_path: Path,
+):
+    """A signature logo arrives with every mail of its sender."""
+    parsed = parse_message(_eml.html_with_mixed_parts())
+    first = write_attachments(db_conn, parsed, root=tmp_path)
+    assert write_attachments(db_conn, parsed, root=tmp_path) == first
+    assert first[0].get("embedded") is True
+    db_conn.commit()

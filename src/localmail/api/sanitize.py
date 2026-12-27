@@ -8,6 +8,9 @@ that resolve to an attachment-blob SHA-256 are rewritten to internal URLs.
 The serve layer further constrains the rendered output via
 Content-Security-Policy.
 
+``embedded_image_cids`` reads the same references when a message is stored, to
+tell an embedded image from an attachment (#365).
+
 Design notes:
 
 - Sanitisation is delegated to ``nh3`` (Python bindings over Rust's
@@ -173,6 +176,34 @@ _HREF_DENY_SCHEMES: tuple[str, ...] = ("cid:", "data:")
 _LEADING_URL_TRIM_RE = re.compile(r"^[\x00-\x20]+")
 
 _CID_RE = re.compile(r"^cid:(.+)$", re.IGNORECASE)
+
+#: ``embedded_image_cids`` does not parse a body past any of these. It runs
+#: when mail arrives, so what a sender can make it cost matters. nh3's time
+#: grows with the square of the nesting depth and of the distinct attributes
+#: on one tag; at the caps the worst shape found takes about 1 s on the DGX.
+#: Tags are counted as ``<``, closing ones included. A token is a run without
+#: an HTML space, ``/``, ``>`` or ``=``: every attribute name ends one, so the
+#: distinct tokens bound the distinct attributes. Real mail stays well inside:
+#: the most in any body with attachments there was 16,756 tags and 9,824
+#: tokens, and 4 were longer than 500,000 characters.
+MAX_EMBED_SCAN_CHARS = 500_000
+MAX_EMBED_SCAN_TAGS = 30_000
+MAX_EMBED_SCAN_TOKENS = 20_000
+
+_TOKEN_END_RE = re.compile(r"[\t\n\f\r />=]+")
+
+#: Tags blanked before that parse. The first group is HTML's formatting
+#: elements: an HTML parser re-opens every unclosed one inside each following
+#: block, so N of them before M paragraphs become N x M nodes, and an 89 KB
+#: body took 8.7 GB. A failed allocation in nh3 aborts the process, which no
+#: ``except`` sees. ``html`` and ``body`` merge their attributes, again in
+#: quadratic time. None of them decides whether an ``<img>`` is shown.
+_BLANKED_TAGS_RE = re.compile(
+    r"</?(?:a|b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u"
+    r"|html|body)(?=[\s/>])[^>]*>?",
+    re.IGNORECASE,
+)
+
 # Full-match (not prefix-match) so the rewriter never echoes an attacker-
 # supplied ``"``/``<``/``>`` back into the document. The base64 alphabet
 # is ``[A-Za-z0-9+/=]``; anything outside that — including the very chars
@@ -207,19 +238,85 @@ def sanitize_html(
     Inline ``style`` attributes are kept but filtered to
     ``_ALLOWED_STYLE_PROPERTIES``.
     """
-    return nh3.clean(
+    return _clean(html, _make_attribute_filter(
+        cid_to_sha,
+        allow_external_images=allow_external_images,
+    ))
+
+
+def embedded_image_cids(html: str) -> frozenset[str]:
+    """The Content-IDs ``html`` shows as images: those ``sanitize_html`` would
+    rewrite to an attachment URL if the part exists (#365).
+
+    The same parser, allowlists and ``cid_reference`` as the sanitizer, so "is
+    shown in the body" and "is not an attachment" are one reading. Empty for
+    a body ``too_large_to_scan``, whose images then count as attachments:
+    over-counting, never hiding a file.
+    """
+    if too_large_to_scan(html):
+        return frozenset()
+    found: set[str] = set()
+
+    def _collect(tag: str, attr: str, value: str) -> str | None:
+        if tag == "img" and attr == "src":
+            cid = cid_reference(value)
+            if cid is not None:
+                found.add(cid)
+        return None
+
+    # A space, so that the text around a blanked tag cannot join into a tag.
+    _clean(_BLANKED_TAGS_RE.sub(" ", html), _collect)
+    return frozenset(found)
+
+
+def too_large_to_scan(html: str) -> bool:
+    """Whether ``embedded_image_cids`` leaves ``html`` unread."""
+    return (len(html) > MAX_EMBED_SCAN_CHARS
+            or html.count("<") > MAX_EMBED_SCAN_TAGS
+            or len(set(_TOKEN_END_RE.split(html))) > MAX_EMBED_SCAN_TOKENS)
+
+
+def cid_reference(src: str) -> str | None:
+    """The Content-ID an ``<img src>`` value names, or ``None``.
+
+    Angle brackets sometimes appearing around the id (``cid:<image1@host>``)
+    are stripped. Nothing else is normalised: the id is matched as written.
+    """
+    match = _CID_RE.match(src.strip("<>"))
+    return match.group(1).strip("<>") if match else None
+
+
+def _clean(
+    html: str, attribute_filter: Callable[[str, str, str], str | None],
+) -> str:
+    """``nh3.clean`` with this module's allowlists.
+
+    nh3 only prints an exception raised in ``attribute_filter`` (a Ctrl-C
+    included) and then keeps the attribute *unfiltered*. So the first one is
+    caught here, the attribute dropped, and the exception raised afterwards.
+    """
+    raised: list[BaseException] = []
+
+    def _guarded(tag: str, attr: str, value: str) -> str | None:
+        try:
+            return attribute_filter(tag, attr, value)
+        except BaseException as exc:
+            raised.append(exc)
+            return None
+
+    cleaned = nh3.clean(
         html,
         tags=set(_ALLOWED_TAGS),
         attributes=_ALLOWED_ATTRS,
-        attribute_filter=_make_attribute_filter(
-            cid_to_sha,
-            allow_external_images=allow_external_images,
-        ),
+        attribute_filter=_guarded,
         url_schemes=set(_ALLOWED_URL_SCHEMES),
         clean_content_tags=set(_CLEAN_CONTENT_TAGS),
         filter_style_properties=set(_ALLOWED_STYLE_PROPERTIES),
         strip_comments=True,
     )
+    if raised:
+        raise raised[0]
+    return cleaned
 
 
 def _make_attribute_filter(
@@ -281,9 +378,7 @@ def _rewrite_img_src(
     Returns the rewritten value (or ``None`` to drop the attribute):
 
     - ``cid:<id>`` resolves to ``/v1/attachments/<sha>`` if the id is
-      known, otherwise ``None`` (broken cid, drop). Angle brackets
-      sometimes appearing around the id (``cid:<image1@host>``) are
-      stripped before lookup.
+      known, otherwise ``None`` (broken cid, drop). See ``cid_reference``.
     - ``data:image/<mime>;base64,<data>`` passes through iff it matches
       ``_DATA_IMAGE_RE`` end-to-end (no embedded quote/lt/gt).
     - Absolute ``http(s)://`` URLs pass only when the authenticated caller
@@ -293,9 +388,8 @@ def _rewrite_img_src(
     - Anything else (``//tracker/…``, relative paths, ``javascript:…``, …)
       returns ``None``.
     """
-    cid_match = _CID_RE.match(value.strip("<>"))
-    if cid_match:
-        cid = cid_match.group(1).strip("<>")
+    cid = cid_reference(value)
+    if cid is not None:
         sha = cid_to_sha.get(cid)
         if sha is None:
             return None

@@ -125,6 +125,16 @@ FILTER_SEMANTICS: tuple[FilterSemantic, ...] = (
         required_params=("fee_proposal",),
         prose_keywords=("case-insensitive", "substring", "literal"),
     ),
+    # #365: an image shown inside the HTML body is not an attachment.
+    FilterSemantic(
+        mcp_param="has_attachment",
+        filters_kwarg="has_attachment",
+        sample=True,
+        required_sql=("'embedded'",),
+        forbidden_sql=("jsonb_array_length",),
+        required_params=(),
+        prose_keywords=("embedded", "do not count"),
+    ),
 )
 
 

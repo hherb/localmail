@@ -233,7 +233,7 @@ localmail search "that invoice grandma sent last spring" --smart</code></pre>
       <tr><td><code>after:</code></td>     <td><code>after:2025-01-01</code></td>          <td>YYYY-MM-DD, inclusive. Uses the sender's <code>Date:</code> header.</td></tr>
       <tr><td><code>before:</code></td>    <td><code>before:2025-06-01</code></td>         <td>YYYY-MM-DD, exclusive.</td></tr>
       <tr><td><code>lang:</code></td>      <td><code>lang:en</code></td>                   <td>ISO 639-1. Repeatable; <code>lang:en lang:de</code> matches either. Needs language detection to have run.</td></tr>
-      <tr><td><code>has:attachment</code></td><td><code>has:attachment</code></td>         <td>Only messages with attachments.</td></tr>
+      <tr><td><code>has:attachment</code></td><td><code>has:attachment</code></td>         <td>Only messages with attachments. An image shown inside the message body, such as a logo, does not count unless it is larger than 1 MB (usually a photo).</td></tr>
       <tr><td><code>has:no-attachment</code></td><td><code>has:no-attachment</code></td>   <td>Only messages without attachments. Any other <code>has:</code> value is an error.</td></tr>
     </table>
 
@@ -314,6 +314,14 @@ localmail retry-failed-fetches --forget     # accept the loss, drop the records<
           dates; with it, every date is overwritten, which repairs arrival
           dates that older versions stored hours off. Restart the daemon on
           the new version first. Safe to re-run.</td>
+      </tr>
+      <tr>
+        <td><code>localmail backfill-embedded-attachments
+          [--dry-run]</code></td>
+        <td>Needed once after upgrading: marks the images shown inside the
+          body of messages you already have, so that
+          <code>has:attachment</code> skips messages with nothing but a logo.
+          Restart the daemon on the new version first. Safe to re-run.</td>
       </tr>
       <tr>
         <td><code>localmail estimate-upgrade</code></td>

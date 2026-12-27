@@ -142,7 +142,7 @@ uv run localmail --version       # installed version; reads no config, no DB (#2
                                  #   will not import (#305). EVERY command logs
                                  #   that line at startup (#295, #304); `run`/`serve`
                                  #   do it themselves, the group callback does it for
-                                 #   the other 40 (cli.SELF_REPORTING_COMMANDS), and
+                                 #   the other 41 (cli.SELF_REPORTING_COMMANDS), and
                                  #   cli_entry when the CLI cannot import.
 uv run localmail init-db         # apply pending migrations
 uv run localmail list-accounts   # show config'd accounts and whether a secret is stored
@@ -159,6 +159,7 @@ uv run localmail retry-failed [--account N]    # re-attempt every failed message
 uv run localmail extract-backfill              # one-shot extraction backfill for all blobs
 uv run localmail lang-backfill [--retry-declined] [--relabel [--yes]]  # one-shot body_lang detection
 uv run localmail backfill-internal-date [--account N] [--refetch]  # IMAP INTERNALDATE: NULL rows, or all (#415 repair)
+uv run localmail backfill-embedded-attachments [--dry-run]  # mark images shown in the HTML body on old rows (#365)
 uv run localmail list-failed-extractions [--limit K]   # show blobs extraction skipped
 uv run localmail retry-failed-extractions      # re-attempt every failed extraction
 uv run localmail list-failed-fetches [--account N] [--limit K]   # UIDs whose BODY[] sync gave up on
@@ -609,7 +610,7 @@ sentinel existed in `__init__.py` and was surfaced nowhere.
     imports `cli` inside a guard; the pure `startup_failure_report` decides the
     output.
     - **A guard at the entry point, not the issue's option 2** (imports
-      deferred into each of the 42 command bodies). Deferral moves the failure from startup
+      deferred into every command body). Deferral moves the failure from startup
       to first use and has to be re-learned by every new command; one guard
       keeps it at startup and covers them all. `cli.py` is unchanged.
     - `--version` prints its stdout line and exits **0** (the liveness
@@ -883,6 +884,9 @@ src/localmail/
                     #   + pure render_exception_chain (#303) + _SEVERITY_PREFIX (#302)
   build_report.py   # pure enum + BuildInfo, lazy git resolution (#278, #300)
   attachments.py    # write_attachments(conn, parsed, root) -> JSONB rows (content-addressable)
+  embedded_images.py # pure: mark_embedded / is_embedded — an image the HTML
+                    #   body shows is not an attachment (#365)
+  embedded_backfill.py # the same mark for rows stored before #365
   blob_temps.py     # writer temp naming (new_temp_path) + its collector (sweep_blob_temps) (#237)
   fetch_retry.py    # bounded BODY[] hold (#222A) + give-up tombstones/rewind planner (#239)
   uids.py           # pure UID arithmetic: archive allocation, checkpoint clamp,
@@ -922,7 +926,8 @@ src/localmail/
     search_response.py # SearchResponse + search_response: the one /v1/search
                     #   response constructor, refusing a mock page (#358)
     conditional.py, range_requests.py   # pure ETag / Range rules (#54, #59)
-    sanitize.py     # nh3 HTML sanitiser for message bodies
+    sanitize.py     # nh3 HTML sanitiser for message bodies + embedded_image_cids,
+                    #   which sync reads (#365)
     admin/          # admin-only services: accounts, users, api_keys (+
                     #   api_key_names), imports, daemon, oauth (+ oauth_state),
                     #   auth, csrf, session_tokens
@@ -1081,10 +1086,11 @@ model:
   disk and in `attachment_blobs` exactly once across the whole archive
   regardless of account/message. `messages.attachments` JSONB stores
   `[{"filename": "<original-name-from-this-email>", "sha256": "<hex>",
-    "content_id": "<cid-without-brackets>"}, …]` — `content_id` is only
-  present on inline parts (HTML bodies reference them via `cid:`), omitted
-  otherwise. The original filename is preserved per-message so files can be
-  restored with the names they had when received; the bytes, mime type, size,
+    "content_id": "<cid-without-brackets>", "embedded": true}, …]` —
+  `content_id` is present on any part that has a Content-ID, which does
+  **not** mean inline (many PDFs have one); `embedded` marks an image the HTML
+  body shows, up to 1 MB (#365), omitted otherwise. The original filename is
+  preserved per-message so files can be restored with the names they had when received; the bytes, mime type, size,
   and on-disk path live on the `attachment_blobs` row.
 
 On-disk path: `<attachments.root>/blobs/<aa>/<bb>/<full-sha256-hex>` (two-level
@@ -6985,14 +6991,67 @@ for the full design.
   - **The rule:** `search/attachment_presence.py::HAS_ATTACHMENT_SQL` is the
     one rule. It is composed by `_filter_sql` (`NOT` of it for `false`), by
     `_hydrate`'s SELECT and by `date_keyset.ROW_SQL_TEMPLATE`, so the filter
-    and the flag cannot disagree. A `CASE` guards `jsonb_array_length`, which
+    and the flag cannot disagree. A `CASE` guards `jsonb_array_elements`, which
     raises on a non-array, and the column has no CHECK. The price is that a
     malformed row reads as "no attachments", so `has_attachment=false` admits
-    it (#280's guard makes the same call). #365's SQL half is an edit to this
-    one constant. `iter_attachments()` walks only the top-level part's
-    immediate children, so an embedded image counts when it sits directly
-    under a top-level `related` or `mixed`, not when nested inside
-    `alternative`.
+    it (#280's guard makes the same call).
+  - **An image embedded in the HTML body is not an attachment (#365,
+    `api_minor` 8).** A part is *embedded* iff it is an image, the body shows
+    it through `<img src="cid:…">`, and it is at most 1 MB: 2,506 of the 7,686
+    DGX messages with stored parts hold nothing else (3,356 of 16,819 on the
+    Mac by the issue's count, which knew no size limit).
+    - **Only stored parts reach the rule (#484).** `iter_attachments()` walks
+      the top-level part's direct children, so an image in a `related` nested
+      in `alternative` or `mixed` is not stored, listed or shown at all.
+    - **Neither a `Content-ID` nor `Content-Disposition` decides it.** 2,033 of
+      9,228 PDFs on the Mac carry an unreferenced Content-ID, and clients send
+      shown images as `attachment` or with no disposition.
+    - **"Is an image" is checked** (review of #483): a MIME type `image/…`, or
+      an image's file name, since 43 of 9,150 shown images on the DGX came as
+      `octet-stream` or `text/plain`. Without it a sender could hide a PDF by
+      naming it in an `<img>`. The writer reads the part's own type and the
+      backfill the blob row's (first writer wins), so the two can differ for
+      bytes sent under two types.
+    - **One reading of a reference.** `sanitize.embedded_image_cids` uses the
+      sanitizer's parser, allowlists and `cid_reference`, and `cid_map` says
+      which part an id leads to for the reading pane and the rule alike (of
+      several sharing one, the last). Unrecognised references (CSS `url()`,
+      `background=`, a percent-encoded id, an image inside a `<form>`) leave
+      it counted: over-counting never hides a file.
+    - **Decided in Python at write time, read as a flag in SQL.**
+      `write_attachments` stores `"embedded": true`; `HAS_ATTACHMENT_SQL` asks
+      for an entry without it. Only a JSON `true` counts, on both sides. The
+      expansion costs a 40k full scan 12 ms (3 before) and a date page 0.5 ms,
+      so there is no column and no migration.
+    - **What a sender can make this parse cost is bounded, because it runs
+      when mail arrives.** A failed allocation in nh3 aborts the process: no
+      `except` sees it, nothing reaches `failed_messages`, and the restarted
+      daemon fetches the same mail again.
+      - `_BLANKED_TAGS_RE` blanks formatting tags first. An HTML parser
+        re-opens unclosed ones in every later block, so an 89 KB body took
+        8.7 GB. The length and tag caps alone did not stop it.
+      - `MAX_EMBED_SCAN_CHARS`, `_TAGS` and `_TOKENS` bound what is left: time
+        is quadratic in nesting depth and in distinct attributes per tag. The
+        worst shape found takes about 1 s. Past a cap nothing is embedded;
+        the backfill reports how many messages that is (4 on the DGX).
+      - Pinned by running hostile bodies in a child process with a 2 GB limit.
+      - `sanitize_html` itself is **not** bounded: opening such a mail in
+        `serve` still has the full cost (older than #365).
+    - **An exception in nh3's `attribute_filter` is re-raised by `_clean`.**
+      nh3 only prints it and keeps the attribute unfiltered, which also
+      swallowed most Ctrl-Cs that landed in a parse.
+    - **A shown image over `MAX_EMBEDDED_IMAGE_BYTES` (1 MB) is an attachment**
+      (operator decision): it is usually a photo a mail app put in the body.
+      Of the 20 shown images over 2 MB on the DGX, 16 were JPEGs and 11 had a
+      camera's file name; between 300 KB and 1 MB almost none did. A photo
+      shrunk below the limit is still taken for decoration. An unknown size
+      counts. The limit is applied when the mark is stored, so changing it
+      needs a backfill run.
+    - **Old rows need `localmail backfill-embedded-attachments` once** (about
+      6 s for 40k messages; restart the daemon first, or an old one keeps
+      storing unmarked rows). Until then they count as before.
+    - **The GUI ignores `embedded`** (its Rust struct drops it), so its
+      attachment strip still lists logos.
   - **`false`:** `has_attachment: false` compiles to the DSL
     `has:no-attachment`. Any other `has:` value, and the contradictory pair,
     raise `QueryParseError`. An unknown value used to vanish from the query,

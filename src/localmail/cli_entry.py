@@ -9,7 +9,7 @@ killed every command with a bare traceback before click parsed anything.
 That included `--version`, the manual's install-verification step, i.e. the
 command an operator runs *because* the install looks broken.
 
-The fix is here rather than in `cli.py`'s 42 commands: deferring those imports
+The fix is here rather than in every command in `cli.py`: deferring those imports
 into each command body would move the failure from startup to first use, and
 would have to be re-learned by every command added later. Guarding the one
 import keeps the failure at startup and makes it legible for all of them.

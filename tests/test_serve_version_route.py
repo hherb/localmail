@@ -150,3 +150,10 @@ def test_api_minor_announces_keyword_search_over_attachment_text(
     client can know a keyword search covered attachment text."""
     body = _client(db_dsn).get("/v1/version").json()
     assert body["api_minor"] >= 7
+
+
+def test_api_minor_announces_embedded_images(db_dsn: str) -> None:
+    """An older server counts a logo in the body as an attachment and answers
+    200 either way (#365)."""
+    body = _client(db_dsn).get("/v1/version").json()
+    assert body["api_minor"] >= 8

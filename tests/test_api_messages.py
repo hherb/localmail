@@ -11,7 +11,8 @@ import psycopg
 import pytest
 
 from localmail.api.errors import NotFound, ValidationFailed
-from localmail.api.messages import _build_cid_map, get_message, get_message_raw
+from localmail.api.messages import get_message, get_message_raw
+from localmail.embedded_images import cid_map
 from localmail.attachments import write_attachments
 from localmail.parser import parse_message
 
@@ -120,7 +121,27 @@ def test_get_message_attachment_entries_include_content_type_and_size(
         "sha256": sha_hex,
         "content_type": "application/pdf",
         "size": 84213,
+        "embedded": False,
     }
+
+
+def test_get_message_says_which_entry_is_an_embedded_image(
+    db_conn: psycopg.Connection,
+) -> None:
+    """#365: a client can tell a logo in the body from a document."""
+    sha_hex = "ab" * 32
+    mid = _seed_msg(
+        db_conn,
+        attachments=[
+            {"filename": "logo.png", "sha256": sha_hex, "content_id": "l",
+             "embedded": True},
+            {"filename": "a.pdf", "sha256": sha_hex, "content_id": "p"},
+            {"filename": "b.pdf", "sha256": sha_hex, "embedded": "true"},
+        ],
+    )
+    db_conn.commit()
+    msg = get_message(db_conn, mid, allowed_account_ids=_ANY_ACCOUNT)
+    assert [a["embedded"] for a in msg["attachments"]] == [True, False, False]
 
 
 def test_get_message_attachment_missing_blob_row_yields_null_type_and_size(
@@ -419,7 +440,7 @@ def test_get_message_raw_not_found_raises(db_conn: psycopg.Connection) -> None:
         get_message_raw(db_conn, 999999, allowed_account_ids=_ANY_ACCOUNT)
 
 
-def test_build_cid_map_emits_cid_to_sha_for_inline_attachments() -> None:
+def test_cid_map_emits_cid_to_sha_for_inline_attachments() -> None:
     """Pins the JSONB-row → cid-map contract that the sanitizer depends on.
 
     Inline rows carry `content_id`; regular rows omit it. The map must
@@ -431,15 +452,15 @@ def test_build_cid_map_emits_cid_to_sha_for_inline_attachments() -> None:
         {"filename": "inline.png", "sha256": sha_inline, "content_id": "inline-pixel@example"},
         {"filename": "report.pdf", "sha256": sha_regular},
     ]
-    assert _build_cid_map(attachments) == {"inline-pixel@example": sha_inline}
+    assert cid_map(attachments) == {"inline-pixel@example": sha_inline}
 
 
-def test_build_cid_map_strips_residual_angle_brackets() -> None:
+def test_cid_map_strips_residual_angle_brackets() -> None:
     """Parser already strips brackets, but the rewrite path is defense-in-depth
     against legacy rows that might carry the bracketed form."""
     sha = "ef" * 32
     attachments = [{"sha256": sha, "content_id": "<legacy@example>"}]
-    assert _build_cid_map(attachments) == {"legacy@example": sha}
+    assert cid_map(attachments) == {"legacy@example": sha}
 
 
 def test_get_message_rewrites_cid_img_src_to_attachment_url(

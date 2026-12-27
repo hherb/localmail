@@ -117,4 +117,5 @@ def _sync_folder(
             mailbox=mailbox,
             attachments_root=ctx.attachments_root,
             max_body_fetch_hold_s=ctx.max_body_fetch_hold_s,
+            should_stop=ctx.stop.is_set,
         )

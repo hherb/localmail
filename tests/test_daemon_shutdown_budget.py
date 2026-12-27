@@ -16,6 +16,7 @@ arithmetic* deterministically — no sleeping, no real threads, no flakiness.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
@@ -23,7 +24,7 @@ import pytest
 
 from localmail.config import Config
 from localmail.daemon import AccountThreads, Daemon
-from localmail.shutdown_budget import unfinished_names, wind_down_threads
+from localmail.shutdown_budget import thread_stack, unfinished_names, wind_down_threads
 
 
 class _FakeClock:
@@ -160,6 +161,41 @@ def test_unfinished_names_lists_only_the_threads_still_running() -> None:
         stuck.join()
 
 
+def test_thread_stack_shows_where_a_running_thread_is() -> None:
+    release = threading.Event()
+
+    def parked_here() -> None:
+        release.wait()
+
+    thread = threading.Thread(target=parked_here, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5.0
+    while "in wait" not in thread_stack(thread) and time.monotonic() < deadline:
+        time.sleep(0.001)  # started is not yet parked
+    try:
+        stack = thread_stack(thread)
+        assert "in parked_here" in stack
+        assert stack.index("parked_here") < stack.index("in wait")  # oldest first
+        # No quoted source: it is read from disk, and a deploy has replaced the
+        # files by the time it stops the daemon.
+        assert "release.wait()" not in stack
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_thread_stack_of_a_thread_that_is_gone_is_empty() -> None:
+    """It may finish between the warning and the look at its stack."""
+    thread = threading.Thread(target=lambda: None)
+    assert thread_stack(thread) == ""  # not started: no ident yet
+    thread.start()
+    thread.join()
+    assert thread_stack(thread) == ""
+    # The system hands idents out again; the stack would be another thread's.
+    thread._ident = threading.get_ident()  # type: ignore[attr-defined]
+    assert thread_stack(thread) == ""
+
+
 DAEMON_LOGGER = "localmail.daemon"
 SHORT_GRACE_S = 0.05
 AMPLE_GRACE_S = 10.0
@@ -211,8 +247,9 @@ def test_the_shutdown_warning_names_only_the_thread_that_overran(
     daemon = _daemon(db_dsn, grace_s=SHORT_GRACE_S)
     daemon._worker_threads.append(stuck)
     daemon._shutdown_all_threads(None)
-    [warning] = _warnings(caplog)
+    warning, stack = _warnings(caplog)
     assert warning.endswith("still running: idle-stuck")
+    assert "idle-stuck" in stack and "in wait" in stack
 
 
 def test_threads_that_finish_when_told_to_stop_are_not_reported(
@@ -243,13 +280,14 @@ def test_a_torn_down_account_whose_thread_is_stuck_is_reported(
 
     daemon._teardown_account(1)
 
-    [warning] = _warnings(caplog)
+    warning, stack = _warnings(caplog)
     assert "idle-stuck" in warning and "poll-ok" not in warning
+    assert "idle-stuck" in stack and "in wait" in stack
     assert not any("stopped workers" in r.getMessage() for r in caplog.records)
 
     caplog.clear()
     daemon._shutdown_all_threads(None)
-    [warning] = _warnings(caplog)
+    warning, _stack = _warnings(caplog)
     assert warning.endswith("still running: idle-stuck")
 
 

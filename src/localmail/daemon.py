@@ -37,7 +37,7 @@ from .heartbeat import (
 from .idle import run_inbox_idle_loop
 from .poller import run_poll_loop
 from .retry import retry_with_backoff
-from .shutdown_budget import unfinished_names, wind_down_threads
+from .shutdown_budget import thread_stack, unfinished_names, wind_down_threads
 from .version_report import log_version_diagnostic
 from .worker import WorkerContext
 
@@ -58,6 +58,13 @@ class AccountThreads:
     stop_event: threading.Event
     idle_thread: threading.Thread
     poll_thread: threading.Thread
+
+
+def _log_stacks(threads: list[threading.Thread]) -> None:
+    """One WARNING per thread still running, showing where it is (#479)."""
+    for thread in threads:
+        if stack := thread_stack(thread):
+            log.warning("%s is still running, at:\n%s", thread.name, stack.rstrip())
 
 
 class Daemon:
@@ -233,6 +240,7 @@ class Daemon:
                 "workers for account_id=%s did not stop within %.1fs each; "
                 "still running: %s", account_id, grace, ", ".join(unfinished),
             )
+            _log_stacks(threads)
         else:
             log.info("stopped workers for account_id=%s", account_id)
 
@@ -615,6 +623,7 @@ class Daemon:
                 "shutdown grace of %.1fs was exhausted; still running: %s",
                 self.cfg.daemon.shutdown_grace_seconds, ", ".join(unfinished),
             )
+            _log_stacks(threads)
         # After the joins, so slow DB IO cannot eat the join budget.
         for bundle in bundles:
             self._clear_account_heartbeats(bundle.account_id)

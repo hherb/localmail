@@ -16,7 +16,8 @@ The fix's parts live here so they cannot drift apart:
 * `wind_down_threads` (with `remaining_seconds`) lets the daemon spend the
   budget as **one wall-clock deadline** across every join instead of a
   per-thread timeout, making `shutdown_grace_seconds` mean what its name says.
-* `unfinished_names` says which workers outlived that deadline.
+* `unfinished_names` says which workers outlived that deadline, and
+  `thread_stack` what each of them was doing.
 * `supervisor_kill_after` derives the supervisor's kill deadline from that
   budget, adding the margin the child needs *after* its last join (closing the
   pool, final log line, interpreter teardown).
@@ -34,8 +35,10 @@ Top-level rather than under `serve/` because both a serve-side module
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
+import traceback
 from typing import Callable, Protocol, Sequence
 
 # Slack between the child's own shutdown budget and the supervisor's SIGKILL.
@@ -91,6 +94,26 @@ def unfinished_names(threads: Sequence[threading.Thread]) -> list[str]:
     can finish on the last join.
     """
     return [t.name for t in threads if t.is_alive()]
+
+
+def thread_stack(thread: threading.Thread) -> str:
+    """Where `thread` is right now, or "" once it has finished.
+
+    A name alone does not say whether a worker was mid-sync, waiting on a
+    server or waiting on the database. Shows no source: that is read from disk
+    now, and a deploy has replaced the files by the time it stops the daemon.
+    """
+    # Not redundant: a finished thread keeps its ident, which a new one can get.
+    if not thread.is_alive():
+        return ""
+    frame = sys._current_frames().get(thread.ident or 0)
+    if frame is None:
+        return ""
+    calls = [
+        f'  File "{f.f_code.co_filename}", line {line}, in {f.f_code.co_name}\n'
+        for f, line in traceback.walk_stack(frame)
+    ]
+    return "".join(reversed(calls))
 
 
 def wind_down_threads(

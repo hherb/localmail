@@ -4,7 +4,16 @@
 import hashlib
 from pathlib import Path
 
-from localmail.attachments import blob_path, sanitize_filename, write_attachments
+import pytest
+
+from localmail.attachments import (
+    blob_path,
+    entry_for,
+    part_blobs,
+    sanitize_filename,
+    write_attachments,
+)
+from localmail.embedded_images import Blob
 from localmail.parser import Attachment, parse_message
 
 from . import _eml
@@ -193,3 +202,33 @@ def test_write_attachments_stores_a_nested_logo_and_marks_it(
     assert [(r["filename"], r.get("content_id"), r.get("embedded")) for r in rows] == [
         ("invoice.pdf", None, None), ("logo.png", "logo@x", True)]
     assert blob_path(tmp_path, rows[1]["sha256"]).read_bytes() == _eml.NESTED_LOGO_BYTES
+
+
+def test_part_blobs_is_each_part_s_own_size_and_type_by_hash():
+    """What the mail itself says about its parts' bytes, as opposed to the
+    `attachment_blobs` row, which keeps the first writer's type (#487)."""
+    parts = [
+        Attachment(filename="a", mime_type="image/png", payload=b"logo"),
+        Attachment(filename="b", mime_type="application/pdf", payload=b"%PDF"),
+    ]
+    rows = [entry_for(p) for p in parts]
+    assert part_blobs(rows, parts) == {
+        rows[0]["sha256"]: Blob(4, "image/png"),
+        rows[1]["sha256"]: Blob(4, "application/pdf"),
+    }
+
+
+def test_part_blobs_keeps_the_last_of_two_parts_with_the_same_bytes():
+    """As the writer always did: one map entry per payload."""
+    parts = [
+        Attachment(filename="a", mime_type="text/plain", payload=b"same"),
+        Attachment(filename="b", mime_type="image/png", payload=b"same"),
+    ]
+    rows = [entry_for(p) for p in parts]
+    assert part_blobs(rows, parts) == {rows[0]["sha256"]: Blob(4, "image/png")}
+
+
+def test_part_blobs_refuses_rows_that_are_not_these_parts():
+    parts = [Attachment(filename="a", mime_type="text/plain", payload=b"x")]
+    with pytest.raises(ValueError):
+        part_blobs([], parts)

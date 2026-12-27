@@ -32,9 +32,9 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from localmail.attachments import entry_for, store_blob
+from localmail.attachments import entry_for, part_blobs, store_blob
 from localmail.embedded_backfill import LOCK_ROWS_SQL, stored_blobs
-from localmail.embedded_images import Blob, is_embedded, mark_embedded
+from localmail.embedded_images import is_embedded, mark_embedded
 from localmail.parser import parse_attachments_if_nested
 
 log = logging.getLogger(__name__)
@@ -194,9 +194,11 @@ def backfill_nested(
                         new_blobs.setdefault(sha, len(att.payload))
                         if not dry_run:
                             store_blob(cur, att, sha, root=root)
-                    # Every part of this mail, top-level ones too: exactly
-                    # the map `write_attachments` hands to `mark_embedded`.
-                    blobs[sha] = Blob(len(att.payload), att.mime_type)
+                # Every part of this mail, top-level ones too, by its own
+                # type: exactly the map `write_attachments` hands to
+                # `mark_embedded`. The rows stay for a stored entry the parse
+                # no longer reproduces.
+                blobs |= part_blobs(rows, attachments)
                 marked = mark_embedded([*entries, *missing], body_html, blobs=blobs)
                 changed += 1
                 parts += len(missing)

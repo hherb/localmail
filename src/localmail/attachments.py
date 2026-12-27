@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import psycopg
@@ -73,6 +74,20 @@ def entry_for(att: Attachment) -> dict:
     if att.content_id:
         row["content_id"] = att.content_id
     return row
+
+
+def part_blobs(rows: Sequence[dict], parts: Sequence[Attachment]) -> dict[str, Blob]:
+    """What the mail itself says about its parts' bytes: each payload's size
+    and the part's own MIME type, by sha256 hex. `rows` are the parts'
+    entries (`entry_for`), which carry the hash. Of several parts with the
+    same bytes, the last.
+
+    This, and not the `attachment_blobs` rows, is what `mark_embedded` is to
+    be handed: a row keeps the type of whichever mail brought those bytes
+    first (#487). One rule for the writer and both backfills.
+    """
+    return {row["sha256"]: Blob(len(att.payload), att.mime_type)
+            for row, att in zip(rows, parts, strict=True)}
 
 
 def store_blob(
@@ -137,13 +152,10 @@ def write_attachments(
     if not parsed.attachments:
         return []
 
-    rows: list[dict] = []
-    blobs: dict[str, Blob] = {}
+    rows = [entry_for(att) for att in parsed.attachments]
     with conn.cursor() as cur:
-        for att in parsed.attachments:
-            row = entry_for(att)
+        for row, att in zip(rows, parsed.attachments, strict=True):
             store_blob(cur, att, row["sha256"], root=root)
-            rows.append(row)
-            blobs[row["sha256"]] = Blob(len(att.payload), att.mime_type)
 
-    return mark_embedded(rows, parsed.body_html, blobs=blobs)
+    return mark_embedded(rows, parsed.body_html,
+                         blobs=part_blobs(rows, parsed.attachments))

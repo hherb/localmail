@@ -3,13 +3,18 @@
 
 """Mark embedded images on messages stored before #365.
 
-The rule (``embedded_images.mark_embedded``) needs only the stored
-``body_html``, ``attachments`` and blob rows, so nothing is re-parsed or
-re-fetched. A command and not a migration because the rule is Python.
+The rule (``embedded_images``) needs the stored ``body_html`` and
+``attachments``, and each part's size and MIME type. The ``attachment_blobs``
+row has the size, but its type is that of whichever mail brought those bytes
+first, which need not be this mail's (#487). So a message whose mark rests on
+a type (``embedded_images.rests_on_type``) has its raw mail re-read for each
+part's own, as the writer and ``nested_backfill`` have it; no other message
+is re-parsed. A command and not a migration because the rule is Python.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +22,18 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from localmail.api.sanitize import too_large_to_scan
-from localmail.embedded_images import Blob, cid_map, is_embedded, mark_embedded
+from localmail.attachments import entry_for, part_blobs
+from localmail.embedded_images import (
+    Blob,
+    cid_map,
+    is_embedded,
+    mark_shown,
+    rests_on_type,
+    shown_parts,
+)
+from localmail.parser import parse_attachments
+
+log = logging.getLogger(__name__)
 
 #: Messages read and committed at a time. Each brings its HTML body along
 #: (1.3 MB at most on the DGX).
@@ -41,6 +57,11 @@ ORDER BY id LIMIT %s{lock}
 """
 
 
+#: One mail at a time (35 MB at most on both archives), in binary: the
+#: default text format doubles a ``bytea`` in transit.
+_RAW_SQL = "SELECT raw_bytes FROM messages WHERE id = %s"
+
+
 @dataclass(frozen=True, kw_only=True)
 class EmbeddedBackfill:
     #: Messages with at least one stored part.
@@ -52,6 +73,9 @@ class EmbeddedBackfill:
     only_embedded: int
     #: Those whose HTML body is past a scan cap, so all their parts count.
     too_large: int
+    #: Those whose mark rests on a part's own MIME type and whose raw mail
+    #: raised in the parser. Left as they were.
+    unparsable: int
 
 
 def stored_blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
@@ -71,6 +95,37 @@ def stored_blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]
     return {bytes(sha).hex(): Blob(size, mime) for sha, size, mime in cur.fetchall()}
 
 
+def with_own_types(
+    rows: Mapping[str, Blob], own: Mapping[str, Blob],
+) -> dict[str, Blob]:
+    """``rows`` (blob rows, by sha256 hex) with each blob the mail itself
+    holds described by the mail (``attachments.part_blobs``) instead.
+
+    A part of the mail that no row names stays unknown, as it is for a
+    message that is not re-read at all: whether a mail is re-read must not
+    change the answer for a part whose mark does not rest on a type.
+    """
+    return {sha: own.get(sha, blob) for sha, blob in rows.items()}
+
+
+def _own_blobs(cur: psycopg.Cursor, message_id: int) -> dict[str, Blob] | None:
+    """Each part of the stored mail by its own size and type, or ``None``
+    (logged) for a mail the parser now raises on: it parsed when it was
+    stored, but possibly on another interpreter (#314)."""
+    cur.execute(_RAW_SQL, (message_id,), binary=True)
+    raw = cur.fetchone()
+    assert raw is not None
+    try:
+        parts = parse_attachments(bytes(raw[0]))
+    except Exception as exc:
+        log.warning(
+            "message %d could not be parsed (%s: %s); its embedded-image "
+            "marks were left as they were",
+            message_id, type(exc).__name__, exc)
+        return None
+    return part_blobs([entry_for(part) for part in parts], parts)
+
+
 def backfill_embedded(
     conn: psycopg.Connection, *, dry_run: bool,
 ) -> EmbeddedBackfill:
@@ -79,21 +134,35 @@ def backfill_embedded(
     Commits after each batch, so an interrupted run keeps its work; safe to
     re-run, and a row already right is not rewritten. Messages stored while
     it runs are marked by the writer, once the daemon runs this version.
+
+    A part is judged by its own MIME type, as the writer judges it, wherever
+    the type decides (see the module docstring). A mail that would have to be
+    re-read for that and no longer parses is logged, counted and left alone:
+    the blob row's type is the one thing known to be unreliable there.
     """
-    scanned = changed = only_embedded = too_large = 0
+    scanned = changed = only_embedded = too_large = unparsable = 0
     next_batch = _NEXT_BATCH_SQL.format(lock="" if dry_run else LOCK_ROWS_SQL)
     last_id = 0
     while True:
         with conn.cursor() as cur:
             cur.execute(next_batch, (last_id, BATCH_ROWS))
             batch = cur.fetchall()
-            blobs = stored_blobs(cur, (e for _, entries, _ in batch for e in entries))
+            rows = stored_blobs(cur, (e for _, entries, _ in batch for e in entries))
             for message_id, entries, body_html in batch:
-                marked = mark_embedded(entries, body_html, blobs=blobs)
                 scanned += 1
-                only_embedded += all(is_embedded(e) for e in marked)
                 too_large += bool(body_html and cid_map(entries)
                                   and too_large_to_scan(body_html))
+                shown = shown_parts(entries, body_html)
+                blobs: Mapping[str, Blob] = rows
+                if rests_on_type(entries, shown, blobs=rows):
+                    own = _own_blobs(cur, message_id)
+                    if own is None:
+                        unparsable += 1
+                        only_embedded += all(is_embedded(e) for e in entries)
+                        continue
+                    blobs = with_own_types(rows, own)
+                marked = mark_shown(entries, shown, blobs=blobs)
+                only_embedded += all(is_embedded(e) for e in marked)
                 if marked == entries:
                     continue
                 changed += 1
@@ -102,6 +171,7 @@ def backfill_embedded(
                                 (Jsonb(marked), message_id))
         conn.commit()
         if not batch:
-            return EmbeddedBackfill(scanned=scanned, changed=changed,
-                                    only_embedded=only_embedded, too_large=too_large)
+            return EmbeddedBackfill(
+                scanned=scanned, changed=changed, only_embedded=only_embedded,
+                too_large=too_large, unparsable=unparsable)
         last_id = batch[-1][0]

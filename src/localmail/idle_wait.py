@@ -21,8 +21,8 @@ application data wakes the socket too. The caller answers it by renewing the
 IDLE, which raises on a dead connection and costs one INBOX sync on a live one.
 `EarlyEndings` says when that has gone on for long enough to be worth a line.
 
-`bye_text` is for the caller too: a server hanging up during an IDLE gives its
-reason in a BYE, which `idle_check` returns like any other notification (#480).
+`bye_text` is for the caller too: a server hanging up during an IDLE may give
+its reason in a BYE, which `idle_check` returns like any other notification (#480).
 """
 
 from __future__ import annotations
@@ -72,6 +72,14 @@ def bye_text(responses: Sequence[Any]) -> str | None:
         if response and _token_text(response[0]).upper() == "BYE":
             return " ".join(_token_text(token) for token in response[1:])
     return None
+
+
+def unread_bye_text(imap: Any) -> str | None:
+    """The text of a BYE that came with a reply the client failed on, or None.
+    imapclient drops that reply, but the imaplib object inside it keeps the line."""
+    client = getattr(imap, "_imap", None)
+    lines = getattr(client, "untagged_responses", {}).get("BYE")
+    return _token_text(lines[-1]) if lines else None
 
 
 def _token_text(token: Any) -> str:

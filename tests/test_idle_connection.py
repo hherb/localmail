@@ -22,7 +22,7 @@ from imapclient import IMAPClient
 
 from localmail import idle as idle_mod
 from localmail.config import DaemonConfig
-from localmail.idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings
+from localmail.idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings, IdleWait
 from localmail.idle import (
     HEARTBEAT_SECONDS,
     MAX_BACKOFF_SECONDS,
@@ -45,9 +45,13 @@ class _Server:
     def __init__(
         self, *, drop_after_idle: bool = False, late: bytes = b"",
         ignore_done: bool = False, bye: bytes | None = None,
+        bye_after_done: bool = False,
     ) -> None:
+        self._bye_after_done = bye_after_done
         self._drop = drop_after_idle
-        self._bye = bye  # sent during the IDLE, then the connection is closed
+        # Sent during the IDLE; the connection is then closed, or with
+        # `ignore_done` left open and silent.
+        self._bye = bye
         self._ignore_done = ignore_done
         self._late = late  # sent with the reply to DONE
         self.idles = 0
@@ -80,9 +84,11 @@ class _Server:
                 elif command == b"IDLE":
                     self.idles += 1
                     send(b"+ idling")
+                    if self._bye_after_done:
+                        stream.readline()
                     if self._bye is not None:
                         send((b"* BYE " + self._bye).rstrip())
-                    if self._drop or self._bye is not None:
+                    if self._drop or (self._bye is not None and not self._ignore_done):
                         conn.shutdown(socket.SHUT_RDWR)
                         return
                     stream.readline()  # DONE
@@ -164,6 +170,22 @@ def test_the_server_s_reason_for_hanging_up_is_reported(connect, bye, reason) ->
         _idle_step(
             _ctx(), client, 1, time.monotonic() + FAR_RENEWAL_S, EarlyEndings()
         )
+
+
+@pytest.mark.parametrize(
+    ("bye", "reason"),
+    [
+        (b"Too many simultaneous connections", "Too many simultaneous connections"),
+        (b"", "no reason given"),
+        (None, "EOF"),  # closed without a BYE: the client's own error stands
+    ],
+)
+def test_a_reason_given_in_the_reply_to_done_is_reported(connect, bye, reason) -> None:
+    """The server may hang up just as a renewal, or new mail, ends the IDLE."""
+    _server, client = connect(bye=bye, bye_after_done=True, drop_after_idle=True)
+
+    with pytest.raises((ConnectionError, client.AbortError), match=reason):
+        _idle_step(_ctx(), client, 1, time.monotonic(), EarlyEndings())  # renewal due
 
 
 @pytest.fixture
@@ -251,6 +273,103 @@ def test_a_session_woken_for_nothing_again_and_again_says_so_once(
     assert "acct" in woken[0].getMessage()
 
 
+EARLY = IdleWait([], ended_early=True)
+FULL = IdleWait([])
+MAIL = IdleWait([(1, b"EXISTS")])
+
+
+def _steps(monkeypatch, waits: list[IdleWait]) -> None:
+    """Run one `_idle_step` per wait, all on one connection."""
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
+    pending = iter(waits)
+    monkeypatch.setattr(idle_mod, "wait_for_idle", lambda *a, **k: next(pending))
+    ctx, endings = _ctx(), EarlyEndings()
+    for _ in waits:
+        _idle_step(
+            ctx, _WokenForNothing(), 1, time.monotonic() + FAR_RENEWAL_S, endings
+        )
+
+
+@pytest.mark.parametrize("other", [FULL, MAIL])
+def test_only_early_endings_in_a_row_are_reported(
+    synced, monkeypatch, caplog, other,
+) -> None:
+    almost = [EARLY] * (EARLY_ENDINGS_TO_REPORT - 1)
+    _steps(monkeypatch, [*almost, other, *almost])
+    assert "ended early" not in caplog.text
+
+
+def test_mail_after_mail_is_not_an_early_ending(synced, monkeypatch, caplog) -> None:
+    _steps(monkeypatch, [MAIL] * (2 * EARLY_ENDINGS_TO_REPORT))
+    assert "ended early" not in caplog.text
+
+
+def test_early_endings_are_counted_per_connection(synced, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(idle_mod, "_ensure_inbox_row", lambda ctx: (1, None))
+
+    class _Imap(_WokenForNothing):
+        def select_folder(self, name: str) -> None: ...
+
+    monkeypatch.setattr(
+        idle_mod, "open_connection", lambda *a, **k: contextlib.nullcontext(_Imap())
+    )
+    almost = [EARLY] * (EARLY_ENDINGS_TO_REPORT - 1)
+    # FULL first: a count shared by connections would hold earlier tests' waits.
+    for session in ([FULL, *almost], almost):
+        waits = iter(session)
+
+        def _wait(*_args, **_kwargs) -> IdleWait:
+            wait = next(waits, None)  # noqa: B023 - called within this round
+            if wait is None:
+                ctx.stop.set()  # noqa: B023
+            return wait or FULL
+
+        ctx = _ctx()
+        monkeypatch.setattr(idle_mod, "wait_for_idle", _wait)
+        _one_inbox_session(ctx)
+
+    assert "ended early" not in caplog.text
+
+
+def test_a_bye_that_coincides_with_a_stop_is_no_crash(monkeypatch) -> None:
+    ctx = _ctx()
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
+
+    class _ByeOnStop(_WokenForNothing):
+        def idle_check(self, timeout: float) -> list:
+            ctx.stop.set()
+            return [(b"BYE", b"x")]
+
+    _idle_step(ctx, _ByeOnStop(), 1, time.monotonic() + FAR_RENEWAL_S, EarlyEndings())
+
+
+@pytest.mark.parametrize("where", ["step", "session"])
+def test_an_idle_begun_after_a_stop_ended_the_sync_gets_the_short_timeout(
+    connect, monkeypatch, where,
+) -> None:
+    """Its reply was waited for as long as `imap_timeout_s`, past the grace."""
+    monkeypatch.setattr(idle_mod, "STOP_REPLY_SECONDS", 0.2)  # not the client's own
+    ctx = _ctx()
+    _server, client = connect()
+    timeouts: list[float | None] = []
+    monkeypatch.setattr(
+        client, "idle", lambda: timeouts.append(client.socket().gettimeout())
+    )
+    monkeypatch.setattr(idle_mod, "_sync_inbox", lambda *a: ctx.stop.set())
+    if where == "step":
+        _idle_step(ctx, client, 1, time.monotonic(), EarlyEndings())  # renewal due
+    else:
+        monkeypatch.setattr(idle_mod, "_ensure_inbox_row", lambda ctx: (1, None))
+        monkeypatch.setattr(client, "select_folder", lambda name: {})
+        monkeypatch.setattr(
+            idle_mod, "open_connection", lambda *a, **k: contextlib.nullcontext(client)
+        )
+        _one_inbox_session(ctx)
+
+    assert timeouts == [0.2]
+
+
 def test_a_stop_with_mail_pending_does_not_start_a_sync(connect, synced) -> None:
     ctx = _ctx()
 
@@ -286,6 +405,40 @@ def test_a_stop_does_not_wait_out_a_server_that_ignores_done(
 
     assert time.monotonic() - started < CLIENT_TIMEOUT_S / 2
     assert "acct" in caplog.text
+
+
+def test_a_bye_reaches_the_heartbeat_promptly_with_the_server_s_reason(
+    connect, monkeypatch,
+) -> None:
+    """Through the whole loop: closing the session must not replace the reason,
+    nor hold it back when the server leaves the connection open but silent."""
+    monkeypatch.setattr(idle_mod, "STOP_REPLY_SECONDS", 0.2)
+    monkeypatch.setattr(idle_mod, "_ensure_inbox_row", lambda ctx: (1, None))
+    monkeypatch.setattr(idle_mod, "_sync_inbox", lambda *a: 0)
+    _server, client = connect(bye=b"Try later", ignore_done=True)
+    monkeypatch.setattr(client, "select_folder", lambda name: {})
+    monkeypatch.setattr(client, "idle", lambda: None)  # `connect` already did
+
+    @contextlib.contextmanager
+    def _open(*_args, **_kwargs):
+        try:
+            yield client
+        finally:  # as `open_connection` leaves it
+            with contextlib.suppress(Exception):
+                client.logout()
+
+    beats: list[dict] = []
+    monkeypatch.setattr(idle_mod, "open_connection", _open)
+    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: beats.append(k))
+    ctx = _ctx()
+    ctx.stop = _RecordingStop(1)
+    started = time.monotonic()
+
+    run_inbox_idle_loop(ctx)
+
+    assert time.monotonic() - started < CLIENT_TIMEOUT_S / 2
+    assert beats[-1]["state"] == "reconnecting"
+    assert beats[-1]["last_error_msg"].endswith("during IDLE: Try later")
 
 
 def test_the_final_done_fits_well_inside_the_shutdown_grace() -> None:

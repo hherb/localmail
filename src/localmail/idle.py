@@ -21,7 +21,13 @@ import time
 from typing import Any
 
 from .heartbeat import safe_heartbeat
-from .idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings, bye_text, wait_for_idle
+from .idle_wait import (
+    EARLY_ENDINGS_TO_REPORT,
+    EarlyEndings,
+    bye_text,
+    unread_bye_text,
+    wait_for_idle,
+)
 from .imap_client import open_connection
 from .sync import sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
@@ -32,14 +38,24 @@ INBOX = "INBOX"
 HEARTBEAT_SECONDS = 30
 RENEW_GUARD_SECONDS = 5
 MAX_BACKOFF_SECONDS = 60.0
-# On a stop, how long to wait for each reply to the closing DONE and LOGOUT.
-# `imap_timeout_s` (60 s) would outlast the daemon's 30 s shutdown grace.
+# On a stop or after a BYE, how long to wait for each reply to what is still sent
+# (an IDLE, the closing DONE, LOGOUT). `imap_timeout_s` (60 s) would outlast the
+# daemon's 30 s shutdown grace, and hold back the report of a BYE.
 STOP_REPLY_SECONDS = 5.0
 RFC2177_IDLE_LIMIT_S = 29 * 60  # RFC 2177: a server may end an IDLE after this
 
 
 class ServerSaidBye(ConnectionError):
-    """The server ended the connection during an IDLE and said why."""
+    """The server sent a BYE during an IDLE; the message carries its text."""
+
+
+def _said_bye(imap: Any, text: str) -> ServerSaidBye:
+    """The error for a BYE. Nothing more will be answered on this connection, so
+    the closing DONE and LOGOUT get the short timeout too."""
+    imap.socket().settimeout(STOP_REPLY_SECONDS)
+    return ServerSaidBye(
+        f"server closed the connection during IDLE: {text or 'no reason given'}"
+    )
 
 
 def run_inbox_idle_loop(ctx: WorkerContext) -> None:
@@ -80,7 +96,7 @@ def _one_inbox_session(ctx: WorkerContext) -> None:
         # Catch up on anything that arrived while the daemon was down.
         _sync_inbox(ctx, imap, account_id)
 
-        imap.idle()
+        _start_idle(ctx, imap)
         safe_heartbeat(ctx.pool, worker_kind="idle",
                        account_id=ctx.account_id, state="idle")
         try:
@@ -90,6 +106,14 @@ def _one_inbox_session(ctx: WorkerContext) -> None:
                 renew_at = _idle_step(ctx, imap, account_id, renew_at, early_endings)
         finally:
             _end_idle(ctx, imap)
+
+
+def _start_idle(ctx: WorkerContext, imap: Any) -> None:
+    """Issue IDLE. A stop may just have ended the sync before it: `_end_idle`
+    still needs an IDLE to end, but the reply is not waited for beyond the grace."""
+    if ctx.stop.is_set():
+        imap.socket().settimeout(STOP_REPLY_SECONDS)
+    imap.idle()
 
 
 def _end_idle(ctx: WorkerContext, imap: Any) -> None:
@@ -129,13 +153,11 @@ def _idle_step(
     if ctx.stop.is_set():
         return renew_at
 
-    # Before anything is sent: the DONE below would fail with a bare EOF, and
-    # the log would blame the network for what the server did on purpose.
+    # Before the DONE below: it would fail with an EOF, and the log would blame
+    # the network for what the server did on purpose.
     bye = bye_text(wait.responses)
     if bye is not None:
-        raise ServerSaidBye(
-            f"server closed the connection during IDLE: {bye or 'no reason given'}"
-        )
+        raise _said_bye(imap, bye)
 
     if early_endings.observe(wait.ended_early):
         log.warning(
@@ -149,7 +171,13 @@ def _idle_step(
     if not (wait.responses or wait.ended_early or renewal_due):
         return renew_at
 
-    imap.idle_done()
+    try:
+        imap.idle_done()
+    except Exception as exc:
+        # The BYE may come only now, just after the wait or in the reply to DONE.
+        if (bye := unread_bye_text(imap)) is not None:
+            raise _said_bye(imap, bye) from exc
+        raise
     # Sync even when nothing was announced: imapclient discards an EXISTS that
     # comes in the reply to a sync command, and the poll thread skips INBOX. A
     # renewal is then the only thing that finds that mail.
@@ -157,7 +185,7 @@ def _idle_step(
                    account_id=ctx.account_id, state="syncing",
                    current_folder=INBOX)
     _sync_inbox(ctx, imap, account_id)
-    imap.idle()
+    _start_idle(ctx, imap)
     return time.monotonic() + ctx.idle_renew_seconds
 
 

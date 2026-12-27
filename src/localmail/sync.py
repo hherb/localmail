@@ -784,7 +784,7 @@ def sync_mailbox(
             conn,
             mailbox_id=mailbox.id,
             uidvalidity=server_uidvalidity,
-            uidnext=server_uidnext or (mailbox.uidnext or 1),
+            uidnext=server_uidnext or last,
             last_sync_at=datetime.now().astimezone(),
         )
         conn.commit()
@@ -793,7 +793,9 @@ def sync_mailbox(
     inserted = 0
     skipped = 0
     seen = 0
-    highest_seen = (mailbox.uidnext or 1) - 1
+    # From `last`, not the stored uidnext: after a UIDVALIDITY change that one
+    # belongs to the old numbering, and a checkpoint at it would skip mail.
+    highest_seen = last - 1
     naive_date_reported = False  # one line per pass: if one is naive, all are
     # Lowest UID whose body we could not fetch but which is still on the server
     # (#222A). It clamps this run's resume point so the next run re-fetches it.

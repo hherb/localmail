@@ -4,12 +4,13 @@
 """A stop ends a long folder sync after the batch in flight (#479).
 
 `sync_mailbox` used to run its whole pass whatever the stop event said, so a
-stop during a large backlog outlasted the daemon's shutdown grace. Every test
-sets the stop while a batch is being fetched and looks at what was committed.
+stop during a large backlog outlasted the daemon's shutdown grace. Most tests
+set the stop while a batch is being fetched and look at what was committed.
 """
 
 from __future__ import annotations
 
+import inspect
 import threading
 from pathlib import Path
 
@@ -98,6 +99,7 @@ def test_the_next_run_resumes_there_and_loses_nothing(db_conn, tmp_path) -> None
 
     assert _run(db_conn, imap, tmp_path, stop) == MESSAGES - 2 * BATCH
 
+    assert imap.fetches == 4  # not the first two batches again
     assert _committed(db_conn) == (MESSAGES, MESSAGES + 1)
 
 
@@ -130,6 +132,66 @@ def test_a_held_uid_still_clamps_the_checkpoint_of_a_stopped_pass(
     assert _committed(db_conn) == (2 * BATCH - 1, 2)
 
 
+def _renumbered(db_conn, tmp_path: Path, stop: threading.Event, nth: int):
+    """A folder synced up to UIDNEXT 8 and then rebuilt by the server with a new
+    UIDVALIDITY: seven other messages, numbered from 1 again."""
+    old = _StopsDuringFetch(threading.Event(), nth=0)
+    _run(db_conn, old, tmp_path, threading.Event())
+    new = _StopsDuringFetch(stop, nth=nth)
+    new.bump_uidvalidity("INBOX")
+    new.folders["INBOX"].messages.clear()
+    for i in range(MESSAGES):
+        new.append("INBOX", _distinct(100 + i))
+    return new
+
+
+def test_a_stop_during_a_renumbered_folder_s_resync_loses_nothing(
+    db_conn, tmp_path,
+) -> None:
+    """The first checkpoint used to keep the old numbering's UIDNEXT, so the
+    next run began past everything not yet fetched."""
+    stop = threading.Event()
+    imap = _renumbered(db_conn, tmp_path, stop, nth=1)
+    _run(db_conn, imap, tmp_path, stop)
+    assert _committed(db_conn) == (MESSAGES + BATCH, BATCH + 1)
+    stop.clear()
+
+    assert _run(db_conn, imap, tmp_path, stop) == MESSAGES - BATCH
+
+    assert _committed(db_conn) == (2 * MESSAGES, MESSAGES + 1)
+
+
+def test_mail_arriving_after_a_folder_was_renumbered_is_synced(
+    db_conn, tmp_path,
+) -> None:
+    """The same slip without a stop: a folder rebuilt with fewer messages kept
+    the old, higher UIDNEXT, and new mail below it was never looked for."""
+    stop = threading.Event()
+    imap = _renumbered(db_conn, tmp_path, stop, nth=0)
+    for uid in range(4, MESSAGES + 1):
+        del imap.folders["INBOX"].messages[uid]
+    assert _run(db_conn, imap, tmp_path, stop) == 3
+    assert _committed(db_conn) == (MESSAGES + 3, 4)
+
+    imap.append("INBOX", _distinct(200))
+
+    assert _run(db_conn, imap, tmp_path, stop) == 1
+
+
+def test_an_emptied_and_renumbered_folder_forgets_the_old_checkpoint(
+    db_conn, tmp_path,
+) -> None:
+    """On a server that reports no UIDNEXT there is only the stored one."""
+    stop = threading.Event()
+    imap = _renumbered(db_conn, tmp_path, stop, nth=0)
+    imap.folders["INBOX"].messages.clear()
+    imap.reported_uidnext = 0
+
+    assert _run(db_conn, imap, tmp_path, stop) == 0
+
+    assert _committed(db_conn) == (MESSAGES, 1)
+
+
 def test_a_pass_nobody_stops_syncs_everything(db_conn, tmp_path) -> None:
     imap = _StopsDuringFetch(threading.Event(), nth=0)
     assert _run(db_conn, imap, tmp_path, threading.Event()) == MESSAGES
@@ -142,6 +204,12 @@ def test_a_stopped_pass_says_so(db_conn, tmp_path, caplog) -> None:
     assert any(
         "INBOX" in m and f"{2 * BATCH} of {MESSAGES}" in m for m in caplog.messages
     )
+
+
+def test_should_stop_cannot_be_forgotten() -> None:
+    """A worker that left it out would be deaf to a stop, silently."""
+    parameter = inspect.signature(sync_mailbox).parameters["should_stop"]
+    assert parameter.default is inspect.Parameter.empty
 
 
 @pytest.mark.parametrize("worker", ["idle", "poll"])

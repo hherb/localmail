@@ -16,6 +16,7 @@ arithmetic* deterministically — no sleeping, no real threads, no flakiness.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
@@ -168,8 +169,16 @@ def test_thread_stack_shows_where_a_running_thread_is() -> None:
 
     thread = threading.Thread(target=parked_here, daemon=True)
     thread.start()
+    deadline = time.monotonic() + 5.0
+    while "in wait" not in thread_stack(thread) and time.monotonic() < deadline:
+        time.sleep(0.001)  # started is not yet parked
     try:
-        assert "in parked_here" in thread_stack(thread)
+        stack = thread_stack(thread)
+        assert "in parked_here" in stack
+        assert stack.index("parked_here") < stack.index("in wait")  # oldest first
+        # No quoted source: it is read from disk, and a deploy has replaced the
+        # files by the time it stops the daemon.
+        assert "release.wait()" not in stack
     finally:
         release.set()
         thread.join()

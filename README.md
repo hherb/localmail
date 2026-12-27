@@ -205,8 +205,9 @@ the budget bounds the slowest one rather than their sum. An idle daemon stops in
 a second or two; a worker caught mid-sync finishes the batch it is on (up to 50
 messages) and the next run resumes from there. If threads are still running when
 the budget is exhausted, the daemon logs a warning naming the budget and those
-threads, then one with each thread's stack. Raise the budget if they were
-downloading a batch; anything else in the stack is worth a look first.
+threads, then one more per thread showing where it was. Raise the budget if they
+were downloading a batch, or if `extract_worker` or `embed_worker` was still
+working on one; anything else is worth a look first.
 
 The supervisor deliberately waits **longer** than that before escalating
 SIGTERM to SIGKILL — the child is still closing its connection pool and exiting

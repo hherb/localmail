@@ -100,13 +100,20 @@ def thread_stack(thread: threading.Thread) -> str:
     """Where `thread` is right now, or "" once it has finished.
 
     A name alone does not say whether a worker was mid-sync, waiting on a
-    server or waiting on the database. Shows source lines, never values.
+    server or waiting on the database. Shows no source: that is read from disk
+    now, and a deploy has replaced the files by the time it stops the daemon.
     """
     # Not redundant: a finished thread keeps its ident, which a new one can get.
     if not thread.is_alive():
         return ""
     frame = sys._current_frames().get(thread.ident or 0)
-    return "" if frame is None else "".join(traceback.format_stack(frame))
+    if frame is None:
+        return ""
+    calls = [
+        f'  File "{f.f_code.co_filename}", line {line}, in {f.f_code.co_name}\n'
+        for f, line in traceback.walk_stack(frame)
+    ]
+    return "".join(reversed(calls))
 
 
 def wind_down_threads(

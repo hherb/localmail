@@ -166,5 +166,5 @@ def test_a_full_wait_starts_the_run_over() -> None:
     assert reported == [False] * (EARLY_ENDINGS_TO_REPORT - 1) + [True]
 
 
-def test_one_early_ending_is_not_worth_a_line() -> None:
-    assert EARLY_ENDINGS_TO_REPORT > 1
+def test_the_threshold_is_the_documented_one() -> None:
+    assert EARLY_ENDINGS_TO_REPORT == 10

@@ -277,7 +277,8 @@ INFO  [work-fastmail] idle: re-issuing after 600s</code></pre>
     <code>[daemon] shutdown_grace_seconds</code> (default 30 s). An idle
     daemon stops in a second or two. If threads are still running when the
     budget runs out, the daemon logs a warning naming them and showing where
-    each one was. If they were still downloading mail, raise the budget.</p>
+    each one was. If they were still downloading mail, or reading or indexing
+    attachments, raise the budget.</p>
     <p>If a worker ever seems stuck (its heartbeat goes stale while the daemon
     stays up), <code>kill -USR1 &lt;daemon pid&gt;</code> writes every
     thread's stack trace to the daemon's error log without stopping it.

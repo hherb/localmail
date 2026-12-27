@@ -144,6 +144,33 @@ def test_an_interrupted_run_keeps_the_finished_batches(
     assert stored["logo_and_pdf"] == [_LOGO, _PDF]
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_real_run_holds_the_rows_it_is_rewriting(
+    db_conn, db_dsn, seeded, monkeypatch, dry_run,
+) -> None:
+    """It reads ``attachments``, then writes the whole column back, and so
+    does ``backfill-nested-attachments`` (#484). Run at the same time, either
+    could overwrite the other's change unless the read holds the row. A dry
+    run writes nothing and must not hold up anything."""
+    real, outcomes = embedded_backfill.mark_embedded, []
+
+    def _probe(entries, html, *, blobs):
+        if not outcomes:
+            with psycopg.connect(db_dsn) as other:
+                try:
+                    other.execute("SELECT 1 FROM messages WHERE id = %s"
+                                  " FOR NO KEY UPDATE NOWAIT", (seeded["logo_only"],))
+                    outcomes.append("free")
+                except psycopg.errors.LockNotAvailable:
+                    outcomes.append("held")
+                other.rollback()
+        return real(entries, html, blobs=blobs)
+
+    monkeypatch.setattr(embedded_backfill, "mark_embedded", _probe)
+    backfill_embedded(db_conn, dry_run=dry_run)
+    assert outcomes == ["free" if dry_run else "held"]
+
+
 @pytest.mark.parametrize("flags, verb", [([], "updated"), (["--dry-run"], "would update")])
 def test_the_command_reports_what_it_did(
     db_conn, db_dsn, seeded, tmp_path, flags, verb,

@@ -183,6 +183,7 @@ NESTED_LOGO_BYTES = b"nested-logo"
 def html_nested_related(
     *, with_pdf: bool = False, with_text: bool = True,
     logo_name: str | None = "logo.png", second_logo: bool = False,
+    also_top_level: bool = False,
 ) -> bytes:
     """A logo in a ``multipart/related`` *below* the top level (#484), the
     shape most mail clients send:
@@ -195,6 +196,8 @@ def html_nested_related(
       Content-ID, as most inline images do.
     - ``second_logo``: a second image, ``second.png``, follows the logo in
       the ``related`` and in the body.
+    - ``also_top_level``: the logo is attached once more at the top level,
+      with the same bytes, name and Content-ID.
 
     The stdlib's ``iter_attachments()`` yields the PDF and never the logo.
     """
@@ -205,7 +208,7 @@ def html_nested_related(
     msg["Date"] = "Wed, 15 Jan 2025 09:30:00 +0000"
     msg["Message-Id"] = (
         f"<nested-{int(with_pdf)}{int(with_text)}{int(logo_name is None)}"
-        f"{int(second_logo)}@example.com>")
+        f"{int(second_logo)}{int(also_top_level)}@example.com>")
     html = '<p>Hi</p><img src="cid:logo@x">'
     if second_logo:
         html += '<img src="cid:second@x">'
@@ -223,6 +226,9 @@ def html_nested_related(
     if second_logo:
         related.add_related(b"second-logo", maintype="image", subtype="png",
                             filename="second.png", cid="<second@x>")
+    if also_top_level:
+        msg.add_attachment(NESTED_LOGO_BYTES, maintype="image", subtype="png",
+                           filename=logo_name, cid="<logo@x>")
     if with_pdf:
         msg.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf",
                            filename="invoice.pdf")

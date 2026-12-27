@@ -7074,9 +7074,13 @@ for the full design.
     - **Only a `related` on the way to the body, and only its leaves.** A
       part in a nested `mixed` is not this rule's (see #485), an attached
       mail is never entered, and the top level is skipped because the stdlib
-      already yields it. A nested part whose headers the stdlib cannot read
-      fails the message like a top-level one (`failed_messages`); the DGX
-      dry run met none. The walk is iterative: it enters branches the
+      already yields it.
+    - **A part whose file name the stdlib cannot read is stored nameless**
+      (`parser._filename`, review of #486). `Content-Disposition: inline;
+      filename*` raises `IndexError` out of `get_filename()` on 3.13. Nothing
+      read a nested part's headers before, so unguarded such a mail would
+      fail if it arrived after the upgrade and stay stored if it arrived
+      before. Pinned at the seam, like #314's guard. The walk is iterative: it enters branches the
       stdlib's body search does not.
     - **Measured against the 5,287 DGX messages whose body shows a `cid:`
       image:** 2,761 missed at least one before, 753 after. Of those, 726
@@ -7084,17 +7088,30 @@ for the full design.
       stripped image), and 27 are #485's.
     - **`localmail backfill-nested-attachments [--dry-run]`**
       ([src/localmail/nested_backfill.py](src/localmail/nested_backfill.py))
-      re-reads every message's `raw_bytes` (2 min 20 s on the DGX), stores
-      the missing parts through the writer's own `entry_for`/`store_blob`,
-      appends them and recomputes the `embedded` mark on that message.
-      `entries_to_append` is a multiset difference on `(filename, sha256,
-      content_id)`, which is what makes a re-run a no-op. A mail the parser
-      now raises on is logged, counted and left alone.
-    - **A nested part is judged by its own MIME type, not the blob row's.**
-      The row keeps the type of whichever mail brought the bytes first; 15
-      DGX messages carry a nameless nested PNG first stored as `text/plain`,
-      and by the row they would have started counting as attachments. Found
-      by the live dry run, not by a test.
+      re-reads every message's `raw_bytes` (about 2½ min on the DGX, one
+      mail at a time in binary), stores the missing parts through the
+      writer's own `entry_for`/`store_blob`, appends them and recomputes the
+      `embedded` mark on that message. A mail the parser now raises on is
+      logged, counted and left alone.
+    - **`entries_to_append` counts, and takes the top-level parts off
+      first.** Entries are compared on `(filename, sha256, content_id)` as a
+      multiset, which makes a re-run a no-op. A stored entry is matched to a
+      top-level part before it can stand for a nested one, so a nested part
+      with an identical twin at the top level is still appended (review; the
+      first cut took the twin as "stored already").
+    - **Every part of the mail is judged by its own MIME type, not the blob
+      row's**, exactly the map `write_attachments` hands `mark_embedded`. The
+      row keeps the type of whichever mail brought the bytes first; 15 DGX
+      messages carry a nameless nested PNG first stored as `text/plain`, and
+      by the row they would have started counting as attachments (found by
+      the live dry run, not by a test). The first fix covered nested parts
+      only, so an existing top-level entry could still lose the mark the
+      writer gave it (review).
+    - **Both backfills lock the rows they rewrite** (`embedded_backfill.
+      LOCK_ROWS_SQL`, `FOR NO KEY UPDATE` on the batch read; not in a dry
+      run). Each reads `attachments` and writes the whole column back, so
+      run together either could undo the other. Pinned from a second
+      connection with `NOWAIT`.
     - **22 DGX messages newly count as having attachments**: 12 through a
       shown image over 1 MB, 6 through an image the body does not show, 4
       through a PNG sent as `application/octet-stream` with no file name

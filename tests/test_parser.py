@@ -13,7 +13,7 @@ from localmail.parser import (
     _decode_part_text,
     normalize_message_id,
     parse_message,
-    parse_nested_attachments,
+    parse_attachments_if_nested,
 )
 
 from . import _eml
@@ -382,8 +382,41 @@ def test_nested_parts_do_not_make_a_message_attachments_only():
     _eml.html_with_mixed_parts(),
     _eml.plain(),
 ])
-def test_the_backfill_s_parse_gives_exactly_the_nested_attachments(raw):
-    """``nested_backfill`` appends what this returns to a stored message, so
-    it must be the nested parts and no top-level one."""
-    assert parse_nested_attachments(raw) == [
-        a for a in parse_message(raw).attachments if a.nested]
+def test_the_backfill_s_parse_agrees_with_the_full_one(raw):
+    """``nested_backfill`` decides from this what a stored message lacks, so
+    it must be ``parse_message``'s own list -- or nothing at all for a mail
+    without a nested part, which is what lets a full pass skip decoding the
+    top-level attachments of every other mail."""
+    whole = parse_message(raw).attachments
+    expected = whole if any(a.nested for a in whole) else []
+    assert parse_attachments_if_nested(raw) == expected
+
+
+def test_a_nested_part_whose_file_name_cannot_be_read_is_stored_nameless(monkeypatch):
+    """The stdlib's header parser is not total (#314). Before #484 nothing
+    read a nested part's headers, so such a mail was stored; failing it now
+    would drop mail that arrives after the upgrade and keep the same mail if
+    it arrived before. Raised at the seam: which inputs make the stdlib raise
+    depends on the interpreter."""
+    real = EmailMessage.get_filename
+
+    def _unreadable(self, *args, **kwargs):
+        if self.get_content_type() == "image/png":
+            raise IndexError("string index out of range")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(EmailMessage, "get_filename", _unreadable)
+    p = parse_message(_eml.html_nested_related(with_pdf=True))
+    assert _names(p) == [("invoice.pdf", False), ("attachment", True)]
+    assert p.attachments[1].payload == _eml.NESTED_LOGO_BYTES
+
+
+def test_a_real_unreadable_content_disposition_does_not_fail_the_message():
+    """``filename*`` with no value: ``IndexError`` out of ``get_filename()``
+    on CPython 3.13.14. Whatever this interpreter makes of it, the mail
+    parses and the image is stored."""
+    raw = _eml.html_nested_related().replace(
+        b'filename="logo.png"', b"filename*")
+    assert b"filename*" in raw
+    p = parse_message(raw)
+    assert [a.payload for a in p.attachments] == [_eml.NESTED_LOGO_BYTES]

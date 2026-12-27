@@ -186,9 +186,30 @@ def _content_id(part: MIMEPart[Any, Any]) -> str | None:
     return strip_nuls(cid) or None
 
 
+#: The name of a part that has none of its own.
+_NAMELESS = "attachment"
+
+
+def _filename(part: MIMEPart[Any, Any]) -> str:
+    """The part's file name, or ``_NAMELESS``.
+
+    Also ``_NAMELESS`` when the stdlib cannot read the header that carries it
+    (``Content-Disposition: inline; filename*`` raises ``IndexError`` on
+    CPython 3.13). The part's bytes and Content-ID are still good, so only its
+    name degrades -- the #314 rule, and the catch is broad for the reason
+    ``_header_text``'s is. It matters most for nested parts (#484): nothing
+    read their headers before, so a mail that used to be stored whole must
+    not start failing over a logo's file name.
+    """
+    try:
+        return part.get_filename() or _NAMELESS
+    except Exception:
+        return _NAMELESS
+
+
 def _attachment(part: MIMEPart[Any, Any], *, nested: bool) -> Attachment:
     return Attachment(
-        filename=part.get_filename() or "attachment",
+        filename=_filename(part),
         mime_type=part.get_content_type(),
         payload=_decoded_payload(part),
         content_id=_content_id(part),
@@ -240,12 +261,18 @@ def _message(raw: bytes) -> EmailMessage:
     return msg
 
 
-def parse_nested_attachments(raw: bytes) -> list[Attachment]:
-    """The ``nested`` attachments ``parse_message(raw)`` ends with, and nothing
-    else (#484). For ``nested_backfill``, which re-reads every stored mail
-    for exactly these and needs neither bodies nor headers decoded."""
+def parse_attachments_if_nested(raw: bytes) -> list[Attachment]:
+    """``parse_message(raw).attachments`` when any of them is ``nested``,
+    else ``[]`` (#484).
+
+    For ``nested_backfill``, which re-reads every stored mail to find the few
+    with nested parts. For those it needs the top-level parts too (to tell
+    which stored entries are theirs, and each part's own type); for the rest
+    it needs nothing, so their top-level payloads are not decoded at all.
+    """
     msg = _message(raw)
-    return _nested_attachments(msg, _html_part(msg))
+    nested = _nested_attachments(msg, _html_part(msg))
+    return _attachments(msg) + nested if nested else []
 
 
 def parse_message(raw: bytes) -> ParsedMessage:
@@ -279,7 +306,7 @@ def parse_message(raw: bytes) -> ParsedMessage:
         if not subject_clean:
             subject_clean = "{attachments only}"
         if not text_clean:
-            names = [(strip_nuls(a.filename) or "attachment") for a in attachments]
+            names = [(strip_nuls(a.filename) or _NAMELESS) for a in attachments]
             text_clean = "{attachments: " + ", ".join(names) + "}"
 
     # After the placeholder, and after the top-level parts: a nested image

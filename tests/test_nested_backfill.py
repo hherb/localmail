@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Horst Herb
 
-"""``localmail backfill-nested-attachments`` (#484)."""
+"""``localmail backfill-nested-attachments`` (#484), against a database.
+
+The rule for what a message lacks is pinned without one in
+``test_nested_backfill_append.py``.
+"""
 from __future__ import annotations
 
 from dataclasses import replace
+from email.message import EmailMessage
 from pathlib import Path
 
 import psycopg
@@ -16,52 +21,12 @@ from localmail import nested_backfill, sync
 from localmail.api.messages import get_message
 from localmail.attachments import blob_path, write_attachments
 from localmail.cli import main
-from localmail.nested_backfill import (
-    NestedBackfill,
-    backfill_nested,
-    entries_to_append,
-)
+from localmail.nested_backfill import NestedBackfill, backfill_nested
 from localmail.parser import parse_message
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
 
 from . import _eml
 
-_LOGO = {"filename": "logo.png", "sha256": "ab" * 32, "content_id": "logo@x"}
-_PDF = {"filename": "invoice.pdf", "sha256": "cd" * 32}
-
-
-# --- the pure half -----------------------------------------------------------
-
-
-def test_everything_is_appended_to_a_message_that_holds_none_of_it() -> None:
-    assert entries_to_append([_PDF], [_LOGO]) == [_LOGO]
-
-
-def test_nothing_is_appended_twice() -> None:
-    assert entries_to_append([_PDF, _LOGO], [_LOGO]) == []
-
-
-def test_the_embedded_mark_does_not_make_an_entry_a_different_one() -> None:
-    """The stored entry carries the mark; the one computed from the mail
-    does not yet."""
-    assert entries_to_append([{**_LOGO, "embedded": True}], [_LOGO]) == []
-
-
-def test_entries_are_counted_not_merely_looked_up() -> None:
-    """A mail may carry the same image twice under one name and id."""
-    assert entries_to_append([_LOGO], [_LOGO, _LOGO]) == [_LOGO]
-    assert entries_to_append([_LOGO, _LOGO], [_LOGO, _LOGO]) == []
-
-
-def test_a_different_name_or_id_is_a_different_entry() -> None:
-    renamed = {**_LOGO, "filename": "other.png"}
-    no_cid = {k: v for k, v in _LOGO.items() if k != "content_id"}
-    assert entries_to_append([_LOGO], [renamed, no_cid]) == [renamed, no_cid]
-
-
-def test_malformed_stored_entries_are_ignored() -> None:
-    odd = ["text", 7, None, {"filename": ["x"], "sha256": {"a": 1}}]
-    assert entries_to_append(odd, [_LOGO]) == [_LOGO]
 
 
 # --- against a database ------------------------------------------------------
@@ -269,6 +234,100 @@ def test_only_the_parts_a_message_lacks_are_appended(db_conn, tmp_path) -> None:
     assert _stored(db_conn, ids)["two"] == whole
 
 
+def test_a_nested_part_with_a_top_level_twin_is_still_appended(
+    db_conn, tmp_path, monkeypatch,
+) -> None:
+    """Same bytes, name and id at the top level and beside the HTML."""
+    raw = _eml.html_nested_related(also_top_level=True)
+    with monkeypatch.context() as m:
+        m.setattr("localmail.parser.nested_related_parts", lambda msg, body: [])
+        ids = _store(db_conn, tmp_path, {"twin": raw})
+    assert len(_stored(db_conn, ids)["twin"]) == 1
+    result = backfill_nested(db_conn, root=tmp_path, dry_run=False)
+    assert (result.changed, result.parts, result.new_blobs) == (1, 1, 0)
+    stored = _stored(db_conn, ids)["twin"]
+    assert stored == write_attachments(db_conn, parse_message(raw), root=tmp_path)
+    assert len(stored) == 2
+    db_conn.rollback()
+    again = backfill_nested(db_conn, root=tmp_path, dry_run=False)
+    assert (again.changed, again.parts) == (0, 0)
+
+
+_TOP_IMAGE_BYTES = b"top-level-image"
+
+
+def _nested_logo_beside_a_nameless_top_level_image() -> bytes:
+    """``mixed[alternative[text, related[html, logo.png]], image/png]``, the
+    body showing both; the top-level image has no file name."""
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Two images"
+    msg["Message-Id"] = "<two-images@example.com>"
+    msg.set_content("plain text fallback")
+    msg.add_alternative('<img src="cid:logo@x"><img src="cid:top@x">', subtype="html")
+    msg.get_payload()[1].add_related(
+        _LOGO_BYTES, maintype="image", subtype="png", filename="logo.png",
+        cid="<logo@x>")
+    msg.add_attachment(_TOP_IMAGE_BYTES, maintype="image", subtype="png",
+                       cid="<top@x>")
+    return msg.as_bytes()
+
+
+def test_an_existing_entry_keeps_the_mark_the_writer_gave_it(
+    db_conn, tmp_path, monkeypatch,
+) -> None:
+    """The writer marks a top-level part by that part's own type. Appending
+    to the message recomputes its marks, and judging the old entry by the
+    blob row's type instead (here ``text/plain``, from whichever mail brought
+    those bytes first) would take its mark away and make the message count as
+    having attachments."""
+    raw = _nested_logo_beside_a_nameless_top_level_image()
+    with db_conn.cursor() as cur:
+        cur.execute("INSERT INTO attachment_blobs (sha256, path, mime_type, size_bytes)"
+                    " VALUES (%s, '/nonexistent', 'text/plain', %s)",
+                    (bytes.fromhex(_sha(_TOP_IMAGE_BYTES)), len(_TOP_IMAGE_BYTES)))
+    with monkeypatch.context() as m:
+        m.setattr("localmail.parser.nested_related_parts", lambda msg, body: [])
+        ids = _store(db_conn, tmp_path, {"two": raw})
+    before = _stored(db_conn, ids)["two"]
+    assert [(e["filename"], e.get("embedded")) for e in before] == [("attachment", True)]
+    result = backfill_nested(db_conn, root=tmp_path, dry_run=False)
+    assert (result.changed, result.newly_with_attachments) == (1, 0)
+    after = _stored(db_conn, ids)["two"]
+    assert [(e["filename"], e.get("embedded")) for e in after] == [
+        ("attachment", True), ("logo.png", True)]
+    assert after == write_attachments(db_conn, parse_message(raw), root=tmp_path)
+    db_conn.rollback()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_real_run_holds_the_rows_it_is_rewriting(
+    db_conn, db_dsn, old_archive, tmp_path, monkeypatch, dry_run,
+) -> None:
+    """It reads ``attachments``, then writes the whole column back. Another
+    writer of that column in between (``backfill-embedded-attachments``, run
+    at the same time) would have its change overwritten, or overwrite this
+    one. A dry run writes nothing and must not hold up anything."""
+    real, outcomes = nested_backfill.parse_attachments_if_nested, []
+
+    def _probe(raw):
+        if not outcomes:
+            with psycopg.connect(db_dsn) as other:
+                try:
+                    other.execute("SELECT 1 FROM messages WHERE id = %s"
+                                  " FOR NO KEY UPDATE NOWAIT", (old_archive["nested"],))
+                    outcomes.append("free")
+                except psycopg.errors.LockNotAvailable:
+                    outcomes.append("held")
+                other.rollback()
+        return real(raw)
+
+    monkeypatch.setattr(nested_backfill, "parse_attachments_if_nested", _probe)
+    backfill_nested(db_conn, root=tmp_path, dry_run=dry_run)
+    assert outcomes == ["free" if dry_run else "held"]
+
+
 def test_a_second_run_changes_nothing(db_conn, old_archive, tmp_path) -> None:
     backfill_nested(db_conn, root=tmp_path, dry_run=False)
     again = backfill_nested(db_conn, root=tmp_path, dry_run=False)
@@ -300,7 +359,7 @@ def test_bytes_already_in_the_archive_are_not_counted_as_new(
     db_conn, tmp_path, monkeypatch,
 ) -> None:
     """The same logo arrives with every mail of its sender."""
-    newer = _MAILS["nested"].replace(b"<nested-0100@", b"<nested-newer@")
+    newer = _MAILS["nested"].replace(b"Message-Id: <nested-", b"Message-Id: <newer-")
     assert newer != _MAILS["nested"]
     _store(db_conn, tmp_path, {"stored_by_this_version": newer})
     with monkeypatch.context() as m:
@@ -315,7 +374,7 @@ def test_an_interrupted_run_keeps_the_finished_batches(
     db_conn, old_archive, tmp_path, monkeypatch,
 ) -> None:
     monkeypatch.setattr(nested_backfill, "BATCH_ROWS", 1)
-    real, calls = nested_backfill.parse_nested_attachments, []
+    real, calls = nested_backfill.parse_attachments_if_nested, []
 
     def _fail_on_second(raw):
         calls.append(1)
@@ -323,7 +382,7 @@ def test_an_interrupted_run_keeps_the_finished_batches(
             raise KeyboardInterrupt
         return real(raw)
 
-    monkeypatch.setattr(nested_backfill, "parse_nested_attachments", _fail_on_second)
+    monkeypatch.setattr(nested_backfill, "parse_attachments_if_nested", _fail_on_second)
     with pytest.raises(KeyboardInterrupt):
         backfill_nested(db_conn, root=tmp_path, dry_run=False)
     db_conn.rollback()
@@ -337,7 +396,7 @@ def test_a_mail_that_no_longer_parses_is_counted_and_skipped(
 ) -> None:
     """It parsed when it was stored, possibly on another interpreter (#314).
     One such mail must not stop the run, nor go unreported."""
-    real, calls = nested_backfill.parse_nested_attachments, []
+    real, calls = nested_backfill.parse_attachments_if_nested, []
 
     def _fail_on_first(raw):
         calls.append(1)
@@ -345,7 +404,7 @@ def test_a_mail_that_no_longer_parses_is_counted_and_skipped(
             raise IndexError("list index out of range")
         return real(raw)
 
-    monkeypatch.setattr(nested_backfill, "parse_nested_attachments", _fail_on_first)
+    monkeypatch.setattr(nested_backfill, "parse_attachments_if_nested", _fail_on_first)
     with caplog.at_level("WARNING", logger="localmail.nested_backfill"):
         result = backfill_nested(db_conn, root=tmp_path, dry_run=False)
     assert result == replace(_RESULT, changed=2, parts=2, unparsable=1)

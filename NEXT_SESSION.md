@@ -52,6 +52,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | `4f9511e` | the fix and its tests |
 | `a40673a` | the slow test shard (below); README and CLAUDE.md for #487 |
 | `e8e9531` | README: the suite keeps its lock-probe database |
+| `e613118` | what the review found, below |
 | others | this handoff |
 
 - **What was wrong:** `backfill-embedded-attachments` decided "is this shown
@@ -62,18 +63,32 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   the part, it is at most 1 MB, and its file name does not say it is an
   image), the backfill re-reads the stored mail for the part's own type.
   Every other message is handled as before, from the database alone.
-- **A mail that no longer parses** is logged, counted in the command's output
-  and left as stored.
+- **Where the mail cannot say** (it no longer parses, or does not hold the
+  part), the message is logged, counted in the command's output and left as
+  stored.
 - **Measured on the live DGX archive, read-only:** 369 of 8,498 messages with
   stored parts need the re-read (2.3 s). The dry run takes about 10 s in all
   and reports **0 messages to change**, where the deployed code reports 15.
-  It counts 3,296 messages with nothing but embedded images, which leaves
-  the 5,202 with attachments that session 109 counted.
+  No message was left undecided. It counts 3,296 messages with nothing but
+  embedded images, which leaves the 5,202 with attachments that session 109
+  counted.
 - **The reverse case is real too** (reproduced in a test, not found on the
   DGX): a document whose bytes first arrived as `image/…` was marked by the
   backfill and not by the writer.
-- **Verification (DGX):** full suite 5,267 passed, 2 skipped; mypy no issues
-  in 178 files; 27 mutations of the change, each caught by a test.
+- **An independent review found no wrong result on the main path** (it
+  compared the backfill with the writer over 900 random mails with scrambled
+  blob-row types). It did find, all fixed in `e613118`:
+  - a dry run crashed if a message was deleted while it ran; the nested
+    backfill had the same fault;
+  - a stored entry the re-read mail does not hold was still judged by its
+    blob row, which is #487's own mistake; such a message is now left alone;
+  - three properties no test would have caught a regression in.
+- **Verification (DGX):** full suite 5,274 passed, 2 skipped; mypy no issues
+  in 178 files; CI green on both Pythons for the first three commits (see
+  "Exact commands" for the last); 34 mutations of the change, 33 caught. The
+  survivor cannot change a result (CLAUDE.md says why).
+- **Not done:** the real (non-dry) run on the live archive. It would change
+  nothing there, by the dry run.
 
 ### Also in #489: the slow test shard
 
@@ -86,9 +101,10 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Fix:** the scratch database is named after the test database
   (`localmail_test_lockprobe` by default), created once and kept. A
   connection an earlier run left in it is closed at setup.
-- **Result:** the 8-shard suite takes **0:47** on the DGX, was 2:16. A
-  single-process run and CI end with the same drop and should save a similar
-  amount; neither was measured.
+- **Result on the DGX:** the 8-shard suite takes **0:47**, was 2:16. A
+  single-process run takes 3:55; it was not timed before the change.
+- **CI did not get faster** (pytest step 272 s and 295 s, against 198 s and
+  256 s on `main`'s last run). The drop is cheap on a fresh CI container.
 - **Verification:** 10 mutations of the fixture, each caught.
 
 ## What's next
@@ -98,8 +114,9 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   commands". No migration; restart both services.
 - **Acceptance:** `/v1/version` reports the merge SHA as `build_hash`;
   `uv run localmail backfill-embedded-attachments --dry-run` reports
-  `0 of 8498` (or a few more scanned, never a change) and takes about 10 s;
-  both journals are free of new warnings.
+  `0 of 8498` (or a few more scanned, never a change), prints no "left as
+  they were" line, and takes about 10 s; both journals are free of new
+  warnings.
 - The first `uv run pytest` there afterwards creates the database
   `localmail_test_lockprobe` in the `localmail-pg` container and leaves it.
 
@@ -201,12 +218,12 @@ Mine, made while building (say if you want any of them changed):
    mail for its parts' own types, but only where a type can decide. Option 2
    (store the type on the entry) changes the wire and needs its own
    backfill; option 3 keeps marks a changed size limit should remove.
-3. **A mail that no longer parses is left as stored**, not judged by its
-   blob row: the row's type is the thing #487 shows to be unreliable.
-4. **A stored entry the re-read mail does not hold is judged by its blob
-   row**, and a part of the mail with no blob row stays "of unknown size"
-   (so it counts as an attachment), as it does for a message that is not
-   re-read.
+3. **A message whose mail cannot name a deciding part's type is left as
+   stored**, not judged by its blob row: the row's type is the thing #487
+   shows to be unreliable. That covers a mail that no longer parses and a
+   stored entry the re-read mail does not hold.
+4. **A part of the mail with no blob row stays "of unknown size"** (so it
+   counts as an attachment), as it does for a message that is not re-read.
 5. **The lock tests' scratch database is kept between runs** instead of
    dropped. It leaves one small database per test database in the cluster
    (`localmail_test_lockprobe` on the DGX, next to the live archive).
@@ -265,10 +282,12 @@ In this list #477 is merged; on the Mac it is not deployed yet.
           `backfill-embedded-attachments` on the DGX flips 15 messages to
           "has attachments"** (#487). With #489 it reports 0 to change.
 0000000f. **#489 makes `backfill-embedded-attachments` parse stored mail**
-          for the messages where a type decides (369 on the DGX). A mail
-          the parser now raises on is skipped and reported; none was on the
-          DGX. On the Mac, which runs another Python build, that count is
-          unknown until the command runs there.
+          for the messages where a type decides (369 on the DGX). A message
+          whose mail no longer parses, or does not hold the part, is left
+          as stored and reported; none was on the DGX. On the Mac, which
+          runs another Python build, that count is unknown until the
+          command runs there. Left unmarked, such a message goes on
+          counting as having attachments.
 0000000g. **The test suite now leaves a database behind**
           (`<test database>_lockprobe`). Dropping it by hand is harmless;
           the next run makes it again.
@@ -368,7 +387,8 @@ git fetch --prune origin                 # ALWAYS first
 git switch main && git pull --ff-only
 git log --oneline -1 origin/main         # THE authority
 gh pr list --state all --limit 4
-gh pr list                               # the handoff PR, if still open
+gh pr list                               # #489, if still open
+gh pr checks 489                         # CI on its last push
 gh api 'repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100' --jq '.[].number'
 gh issue list --limit 200 --json number --jq length
 
@@ -401,12 +421,14 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5169 passed, 2 skipped (session 109); Mac 4784 (session 102)
-# Faster (2:10 on the DGX with 8; one shard takes ~2 min whatever is in the
-# others, see "Other candidates"):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5274 passed, 2 skipped, 3:55 (session 110, on #489); Mac 4784 (session 102)
+# Faster (0:47 on the DGX with 8, on #489):
 # split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
-# localmail_shard_N; drop them afterwards). Never two on one.
+# localmail_shard_N). Never two on one. Drop the databases and their
+# _lockprobe siblings AFTER the results are printed, in the background: the
+# first DROP DATABASE waits ~90 s for a checkpoint.
+# A stuck test: add  -o faulthandler_timeout=4  to get its stack.
 uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (178 files)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20

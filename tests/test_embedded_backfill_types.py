@@ -35,14 +35,15 @@ _PNG = ("image", "png")
 _OCTETS = ("application", "octet-stream")
 
 
-def _nameless_shown(kind: tuple[str, str], payload: bytes) -> bytes:
+def _nameless_shown(kind: tuple[str, str], payload: bytes, tag: str = "") -> bytes:
     """``related[html, <part>]``: the body shows the part, which has a type
-    and a Content-ID but no file name, as most inline images do."""
+    and a Content-ID but no file name, as most inline images do. ``tag``
+    tells two mails with the same payload apart."""
     msg = EmailMessage()
     msg["From"] = "alice@example.com"
     msg["To"] = "bob@example.com"
     msg["Subject"] = "Nameless"
-    msg["Message-Id"] = f"<nameless-{payload.decode()}@example.com>"
+    msg["Message-Id"] = f"<nameless-{payload.decode()}{tag}@example.com>"
     msg.set_content('<p>Hi</p><img src="cid:logo@x">', subtype="html")
     msg.add_related(payload, maintype=kind[0], subtype=kind[1], cid="<logo@x>")
     return msg.as_bytes()
@@ -209,25 +210,21 @@ def test_re_reading_every_mail_would_give_the_same_answer(
         return real(raw)
 
     monkeypatch.setattr(embedded_backfill, "parse_attachments", _spy)
-    monkeypatch.setattr(embedded_backfill, "rests_on_type",
-                        lambda entries, shown, *, blobs: True)
+    resting = embedded_backfill.parts_resting_on_type
+    monkeypatch.setattr(
+        embedded_backfill, "parts_resting_on_type",
+        lambda entries, shown, *, blobs: _AlwaysReRead(
+            resting(entries, shown, blobs=blobs)))
     assert backfill_embedded(db_conn, dry_run=False) == selective
     assert _stored(db_conn, archive) == stored
     assert len(read) == selective.scanned, "the control must really re-read"
 
 
-def test_an_entry_the_mail_does_not_hold_is_judged_by_its_blob_row(
-    db_conn, archive, monkeypatch,
-) -> None:
-    """A stored entry a re-parse does not reproduce (another interpreter, an
-    older parser) still has a blob row, and that is all there is to go by."""
-    monkeypatch.setattr(embedded_backfill, "parse_attachments", lambda raw: [])
-    backfill_embedded(db_conn, dry_run=False)
-    stored = _stored(db_conn, archive)
-    flags = {name: [is_embedded(e) for e in stored[name]]
-             for name in ("nameless_image", "nameless_octets")}
-    # By the rows: text/plain for the image, image/png for the octets.
-    assert flags == {"nameless_image": [False], "nameless_octets": [True]}
+class _AlwaysReRead(frozenset):
+    """The real answer, but truthy even when empty."""
+
+    def __bool__(self) -> bool:
+        return True
 
 
 def _fail_on(monkeypatch, raw_to_fail: bytes) -> None:
@@ -241,38 +238,103 @@ def _fail_on(monkeypatch, raw_to_fail: bytes) -> None:
     monkeypatch.setattr(embedded_backfill, "parse_attachments", _parse)
 
 
+#: What the rows say of the two nameless parts is the opposite of the truth,
+#: so "left as stored" and "judged by the row" differ for each, before the
+#: marks are set and after.
+_NAMELESS = ("nameless_image", "nameless_octets")
+
+
+@pytest.mark.parametrize("name", _NAMELESS)
+@pytest.mark.parametrize("marked_first", [False, True])
 def test_a_mail_that_no_longer_parses_is_left_as_it_was(
-    db_conn, archive, tmp_path, monkeypatch, caplog,
+    db_conn, archive, tmp_path, monkeypatch, caplog, name, marked_first,
 ) -> None:
-    """Its own types cannot be read, and the blob row's is the wrong one to
-    fall back on: that is #487. Unmarked, it goes on counting."""
+    """Its parts' own types cannot be read, and the blob row's is the wrong
+    one to fall back on: that is #487."""
+    if marked_first:
+        backfill_embedded(db_conn, dry_run=False)
     before = _stored(db_conn, archive)
-    _fail_on(monkeypatch, _MAILS["nameless_image"])
+    _fail_on(monkeypatch, _MAILS[name])
     with caplog.at_level(logging.WARNING, logger="localmail.embedded_backfill"):
         result = backfill_embedded(db_conn, dry_run=False)
-    assert result.unparsable == 1
+    assert result.undecided == 1
     after = _stored(db_conn, archive)
-    assert after["nameless_image"] == before["nameless_image"]
+    assert after[name] == before[name]
     expected = _as_the_writer_stores_it(db_conn, tmp_path)
-    assert {k: v for k, v in after.items() if k != "nameless_image"} == {
-        k: v for k, v in expected.items() if k != "nameless_image"}
+    assert {k: v for k, v in after.items() if k != name} == {
+        k: v for k, v in expected.items() if k != name}
     warnings = [r.getMessage() for r in caplog.records]
     assert len(warnings) == 1
-    assert f"message {archive['nameless_image']} " in warnings[0]
+    assert f"message {archive[name]} " in warnings[0]
     assert "IndexError" in warnings[0]
+    # Counted as it is stored.
+    with_only_images = 2 + (marked_first or name != "nameless_image")
+    assert result.only_embedded == with_only_images
 
 
-def test_a_marked_mail_that_no_longer_parses_keeps_its_mark(
-    db_conn, archive, monkeypatch,
+def test_a_part_the_stored_mail_does_not_hold_leaves_the_message_as_it_was(
+    db_conn, archive, monkeypatch, caplog,
 ) -> None:
+    """A stored entry a re-parse does not reproduce (another interpreter, an
+    older parser). Its own type cannot be read either, so the same rule: the
+    row's type is not trusted where a type decides."""
     backfill_embedded(db_conn, dry_run=False)
-    marked = _stored(db_conn, archive)["nameless_image"]
-    _fail_on(monkeypatch, _MAILS["nameless_image"])
-    result = backfill_embedded(db_conn, dry_run=False)
-    assert (result.changed, result.unparsable) == (0, 1)
-    assert _stored(db_conn, archive)["nameless_image"] == marked
-    # Counted as it is stored: still a message with nothing but an image.
-    assert result.only_embedded == 3
+    before = _stored(db_conn, archive)
+    assert [[is_embedded(e) for e in before[n]] for n in _NAMELESS] == [[True], [False]]
+
+    monkeypatch.setattr(embedded_backfill, "parse_attachments", lambda raw: [])
+    with caplog.at_level(logging.WARNING, logger="localmail.embedded_backfill"):
+        result = backfill_embedded(db_conn, dry_run=False)
+    assert (result.changed, result.undecided) == (0, 2)
+    assert _stored(db_conn, archive) == before
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 2
+    assert all("does not hold" in w for w in warnings)
+    assert warnings[0].startswith(f"message {archive['nameless_image']}:")
+
+
+def test_two_messages_with_the_same_bytes_are_each_judged_by_their_own_mail(
+    db_conn, tmp_path,
+) -> None:
+    """One batch, one blob row, two mails that call the bytes different
+    things.
+
+    This does not pin the batch's row map against being written to: a row's
+    *type* never decides a mark (a part whose type decides is read from its
+    own mail, or the message is left alone), so such a leak changes no
+    result. Mutation-checked: it survives, as an equivalent mutant."""
+    first = _nameless_shown(_PNG, b"same", tag="-a")
+    second = _nameless_shown(_OCTETS, b"same", tag="-b")
+    _first_stored_as(db_conn, b"same", "text/plain")
+    ids = _store(db_conn, tmp_path, {"first": first, "second": second})
+    backfill_embedded(db_conn, dry_run=False)
+    stored = _stored(db_conn, ids)
+    assert [[is_embedded(e) for e in stored[n]] for n in ("first", "second")] == [
+        [True], [False]]
+    # Read the other way round, too: the second mail's type would unmark the
+    # first on the next run.
+    assert backfill_embedded(db_conn, dry_run=False).changed == 0
+
+
+def test_a_message_deleted_under_a_dry_run_is_passed_over(
+    db_conn, db_dsn, archive, monkeypatch,
+) -> None:
+    """A dry run holds no row, so a message can go between the batch read and
+    the read of its raw mail. A real run holds it (see the lock test)."""
+    real = embedded_backfill.raw_mail
+    doomed = archive["nameless_image"]
+
+    def _deleted_first(cur, message_id):
+        if message_id == doomed:
+            with psycopg.connect(db_dsn) as other:
+                other.execute("DELETE FROM messages WHERE id = %s", (doomed,))
+        return real(cur, message_id)
+
+    whole = backfill_embedded(db_conn, dry_run=True)
+    monkeypatch.setattr(embedded_backfill, "raw_mail", _deleted_first)
+    result = backfill_embedded(db_conn, dry_run=True)
+    assert (result.changed, result.undecided) == (whole.changed - 1, 0)
+    assert result.only_embedded == whole.only_embedded - 1
 
 
 def test_the_command_reports_a_mail_it_could_not_read(
@@ -285,8 +347,8 @@ def test_the_command_reports_a_mail_it_could_not_read(
     result = CliRunner().invoke(
         main, ["--config", str(config), "backfill-embedded-attachments"])
     assert result.exit_code == 0, result.output
-    assert ("messages that could not be parsed, left as they were: 1 "
-            "(see the log)") in result.stdout
+    assert ("messages left as they were, a part's own type could not be "
+            "read: 1 (see the log)") in result.stdout
 
 
 def test_with_own_types_describes_only_the_blobs_that_have_a_row() -> None:

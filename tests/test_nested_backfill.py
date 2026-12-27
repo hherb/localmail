@@ -475,3 +475,22 @@ def test_the_command_names_the_remedy_on_contention(
     assert result.exit_code == 1
     assert "DeadlockDetected" in result.stderr
     assert "finished batches are kept; re-run" in result.stderr
+
+
+def test_a_message_deleted_under_a_dry_run_is_passed_over(
+    db_conn, db_dsn, old_archive, tmp_path, monkeypatch,
+) -> None:
+    """A dry run holds no row, so a message can go between the batch read and
+    the read of its raw mail. It used to end the run on a bare assertion."""
+    real = nested_backfill.raw_mail
+    doomed = old_archive["nested"]
+
+    def _deleted_first(cur, message_id):
+        if message_id == doomed:
+            with psycopg.connect(db_dsn) as other:
+                other.execute("DELETE FROM messages WHERE id = %s", (doomed,))
+        return real(cur, message_id)
+
+    monkeypatch.setattr(nested_backfill, "raw_mail", _deleted_first)
+    result = backfill_nested(db_conn, root=tmp_path, dry_run=True)
+    assert result == replace(_RESULT, changed=2, parts=2)

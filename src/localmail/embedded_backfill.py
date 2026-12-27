@@ -7,9 +7,11 @@ The rule (``embedded_images``) needs the stored ``body_html`` and
 ``attachments``, and each part's size and MIME type. The ``attachment_blobs``
 row has the size, but its type is that of whichever mail brought those bytes
 first, which need not be this mail's (#487). So a message whose mark rests on
-a type (``embedded_images.rests_on_type``) has its raw mail re-read for each
-part's own, as the writer and ``nested_backfill`` have it; no other message
-is re-parsed. A command and not a migration because the rule is Python.
+a type (``embedded_images.parts_resting_on_type``) has its raw mail re-read
+for each part's own, as the writer and ``nested_backfill`` have it; no other
+message is re-parsed. Where the mail cannot say (it no longer parses, or does
+not hold the part), the message is left as it is stored. A command and not a
+migration because the rule is Python.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from localmail.embedded_images import (
     cid_map,
     is_embedded,
     mark_shown,
-    rests_on_type,
+    parts_resting_on_type,
     shown_parts,
 )
 from localmail.parser import parse_attachments
@@ -73,9 +75,10 @@ class EmbeddedBackfill:
     only_embedded: int
     #: Those whose HTML body is past a scan cap, so all their parts count.
     too_large: int
-    #: Those whose mark rests on a part's own MIME type and whose raw mail
-    #: raised in the parser. Left as they were.
-    unparsable: int
+    #: Those whose mark rests on a part's own MIME type that could not be
+    #: read: the stored mail raised in the parser, or does not hold the part.
+    #: Left as they were.
+    undecided: int
 
 
 def stored_blobs(cur: psycopg.Cursor, entries: Iterable[Any]) -> dict[str, Blob]:
@@ -108,15 +111,23 @@ def with_own_types(
     return {sha: own.get(sha, blob) for sha, blob in rows.items()}
 
 
-def _own_blobs(cur: psycopg.Cursor, message_id: int) -> dict[str, Blob] | None:
-    """Each part of the stored mail by its own size and type, or ``None``
-    (logged) for a mail the parser now raises on: it parsed when it was
-    stored, but possibly on another interpreter (#314)."""
+def raw_mail(cur: psycopg.Cursor, message_id: int) -> bytes | None:
+    """The message's raw mail, or ``None`` if the message is gone.
+
+    Gone is possible only in a dry run, which holds no row: the message was
+    in the batch and has been deleted since. Shared with ``nested_backfill``.
+    """
     cur.execute(_RAW_SQL, (message_id,), binary=True)
-    raw = cur.fetchone()
-    assert raw is not None
+    row = cur.fetchone()
+    return None if row is None else bytes(row[0])
+
+
+def _own_blobs(message_id: int, raw: bytes) -> dict[str, Blob] | None:
+    """Each part of the mail by its own size and type, or ``None`` (logged)
+    for a mail the parser now raises on: it parsed when it was stored, but
+    possibly on another interpreter (#314)."""
     try:
-        parts = parse_attachments(bytes(raw[0]))
+        parts = parse_attachments(raw)
     except Exception as exc:
         log.warning(
             "message %d could not be parsed (%s: %s); its embedded-image "
@@ -124,6 +135,31 @@ def _own_blobs(cur: psycopg.Cursor, message_id: int) -> dict[str, Blob] | None:
             message_id, type(exc).__name__, exc)
         return None
     return part_blobs([entry_for(part) for part in parts], parts)
+
+
+def _own_blobs_for(
+    message_id: int, raw: bytes, needed: frozenset[str],
+) -> dict[str, Blob] | None:
+    """``_own_blobs`` if the mail holds every part in ``needed``, else
+    ``None`` (logged): the answer for a message whose marks cannot be
+    decided from its own mail.
+
+    A stored entry a re-parse does not reproduce (another interpreter, an
+    older parser) is in the same position as a mail that does not parse at
+    all: the only type left for it is the blob row's, which is the one #487
+    shows cannot be trusted.
+    """
+    own = _own_blobs(message_id, raw)
+    if own is None:
+        return None
+    missing = needed - own.keys()
+    if missing:
+        log.warning(
+            "message %d: its stored mail does not hold %d part(s) whose "
+            "embedded-image mark rests on their MIME type; its marks were "
+            "left as they were", message_id, len(missing))
+        return None
+    return own
 
 
 def backfill_embedded(
@@ -136,11 +172,10 @@ def backfill_embedded(
     it runs are marked by the writer, once the daemon runs this version.
 
     A part is judged by its own MIME type, as the writer judges it, wherever
-    the type decides (see the module docstring). A mail that would have to be
-    re-read for that and no longer parses is logged, counted and left alone:
-    the blob row's type is the one thing known to be unreliable there.
+    the type decides (see the module docstring). A message whose mail cannot
+    say is logged, counted (``undecided``) and left alone.
     """
-    scanned = changed = only_embedded = too_large = unparsable = 0
+    scanned = changed = only_embedded = too_large = undecided = 0
     next_batch = _NEXT_BATCH_SQL.format(lock="" if dry_run else LOCK_ROWS_SQL)
     last_id = 0
     while True:
@@ -154,10 +189,14 @@ def backfill_embedded(
                                   and too_large_to_scan(body_html))
                 shown = shown_parts(entries, body_html)
                 blobs: Mapping[str, Blob] = rows
-                if rests_on_type(entries, shown, blobs=rows):
-                    own = _own_blobs(cur, message_id)
+                needed = parts_resting_on_type(entries, shown, blobs=rows)
+                if needed:
+                    raw = raw_mail(cur, message_id)
+                    if raw is None:
+                        continue
+                    own = _own_blobs_for(message_id, raw, needed)
                     if own is None:
-                        unparsable += 1
+                        undecided += 1
                         only_embedded += all(is_embedded(e) for e in entries)
                         continue
                     blobs = with_own_types(rows, own)
@@ -173,5 +212,5 @@ def backfill_embedded(
         if not batch:
             return EmbeddedBackfill(
                 scanned=scanned, changed=changed, only_embedded=only_embedded,
-                too_large=too_large, unparsable=unparsable)
+                too_large=too_large, undecided=undecided)
         last_id = batch[-1][0]

@@ -124,25 +124,26 @@ def _small_shown_blob(
     return blob
 
 
-def rests_on_type(
+def parts_resting_on_type(
     entries: list[Any], shown: frozenset[tuple[str, str]], *,
     blobs: Mapping[str, Blob],
-) -> bool:
-    """Whether any entry's mark is decided by a MIME type: the body shows
-    the part, it is small enough, and its file name does not say it is an
-    image. ``shown`` is ``shown_parts(entries, body_html)``.
+) -> frozenset[str]:
+    """The parts whose mark a MIME type decides, by sha256 in lower-case hex:
+    the body shows the part, it is small enough, and its file name does not
+    say it is an image. ``shown`` is ``shown_parts(entries, body_html)``.
 
     For a caller whose ``blobs`` may carry the wrong type. An
     ``attachment_blobs`` row keeps the type of whichever mail brought the
     bytes first, so ``embedded_backfill`` re-reads a mail for its parts' own
-    types exactly when this holds (#487). Where it does not, no type in
-    ``blobs`` changes what ``mark_shown`` returns, and where it does, some
-    type would: ``test_embedded_image_types.py`` pins both directions.
+    types exactly when this is not empty (#487), and wants each of these
+    parts from it. Where it is empty, no type in ``blobs`` changes what
+    ``mark_shown`` returns, and for each part it names some type would:
+    ``test_embedded_image_types.py`` pins both directions.
     """
-    return any(
-        isinstance(entry, dict) and not _has_image_name(entry)
-        and _small_shown_blob(entry, shown, blobs) is not None
-        for entry in entries)
+    return frozenset(
+        entry["sha256"].lower() for entry in entries
+        if isinstance(entry, dict) and not _has_image_name(entry)
+        and _small_shown_blob(entry, shown, blobs) is not None)
 
 
 def mark_shown(

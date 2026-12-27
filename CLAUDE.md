@@ -7090,9 +7090,10 @@ for the full design.
       attachments; the reverse (a document first stored as `image/…`, marked
       by the backfill and not by the writer) was reproduced in a test.
       - **Only a message whose mark rests on a type is re-read.** The pure
-        `embedded_images.rests_on_type` holds when the body shows a part, it
-        is small enough, and its file name does not say it is an image. For
-        those the backfill re-parses `raw_bytes`
+        `embedded_images.parts_resting_on_type` names the parts the body
+        shows that are small enough and whose file name does not say they
+        are images. For a message with any, the backfill re-parses
+        `raw_bytes`
         (`parser.parse_attachments`); for the rest no type can change the
         answer. On the DGX that is 369 of 8,498 messages with stored parts
         (2.3 s), where re-reading all of them is what costs the nested
@@ -7109,10 +7110,22 @@ for the full design.
       - **A part with no blob row stays unmeasured even when its mail is
         re-read** (`embedded_backfill.with_own_types`), so whether a sibling
         part triggered the re-read cannot change its answer.
-      - **A stored entry the re-parse does not reproduce is judged by its
-        blob row**, the only thing left to go by. **A mail that no longer
-        parses is logged, counted (`unparsable`) and left as stored**: there
-        the row's type is the one thing known to be unreliable.
+      - **Where the mail cannot say, the message is left as stored**,
+        logged and counted (`undecided`): a mail that no longer parses, and
+        (review of #489) a part the re-parse does not reproduce. The first
+        cut judged that second case by the blob row, which is #487's own
+        mistake for the one entry that has no other source. So a row's
+        *type* never decides a mark now; only its size is read.
+      - **`unparsable`/`undecided` count only messages that needed the
+        re-read.** A mail that no longer parses but whose marks rest on no
+        type is handled from the database like any other.
+      - **A message deleted under a dry run is passed over** (review of
+        #489). A dry run holds no row, and the new raw read asserted the row
+        was there. `nested_backfill` had the same assertion; both go through
+        `embedded_backfill.raw_mail` now.
+      - **The same bytes twice in one mail under two types are judged by
+        the last part's type**, by all three writers alike
+        (`part_blobs`). Pinned at the writer as well as at the map.
       - **Checked on the live DGX archive** with a read-only dry run: 0 of
         8,498 messages to change (15 before the fix), 3,296 with nothing but
         embedded images, which leaves the 5,202 with attachments that
@@ -8309,8 +8322,11 @@ is skipped for bearer, see `serve/admin/csrf.py::check_csrf`).
       changing. Found with `-o faulthandler_timeout=4`, which printed the
       stack of the stuck teardown.
     - **The 8-shard suite went from 2:16 to 0:47** on the DGX with nothing
-      else changed. A single-process run ends with the same drop, so it saves
-      there and on CI too; not measured.
+      else changed. A single-process run there took 3:55; the same run was
+      not timed before the change. **CI did not get faster**: the pytest
+      step took 272 s and 295 s on this branch against 198 s and 256 s on
+      `main`'s last run, which is within the runners' spread. The drop is
+      evidently cheap on a fresh CI container.
     - **Still one probe per suite.** `lock_probe_dsn` (now in `conftest.py`)
       requests `db_dsn`, so the session already holds the lock on its test
       database: a second session on that database never gets this far, and a

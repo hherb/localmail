@@ -33,7 +33,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from localmail.attachments import entry_for, part_blobs, store_blob
-from localmail.embedded_backfill import LOCK_ROWS_SQL, stored_blobs
+from localmail.embedded_backfill import LOCK_ROWS_SQL, raw_mail, stored_blobs
 from localmail.embedded_images import is_embedded, mark_embedded
 from localmail.parser import parse_attachments_if_nested
 
@@ -53,10 +53,6 @@ SELECT id, attachments, body_html FROM messages
 WHERE id > %s
 ORDER BY id LIMIT %s{lock}
 """
-
-#: One mail at a time (35 MB at most on both archives), in binary: the
-#: default text format doubles a ``bytea`` in transit.
-_RAW_SQL = "SELECT raw_bytes FROM messages WHERE id = %s"
 
 #: What makes two entries the same part of one message.
 _IDENTITY_KEYS = ("filename", "sha256", "content_id")
@@ -166,11 +162,12 @@ def backfill_nested(
                 scanned += 1
                 if not isinstance(entries, list):
                     continue
-                cur.execute(_RAW_SQL, (message_id,), binary=True)
-                raw = cur.fetchone()
-                assert raw is not None
+                # One mail at a time, never the batch's worth at once.
+                raw = raw_mail(cur, message_id)
+                if raw is None:
+                    continue
                 try:
-                    attachments = parse_attachments_if_nested(bytes(raw[0]))
+                    attachments = parse_attachments_if_nested(raw)
                 except Exception as exc:
                     unparsable += 1
                     log.warning(

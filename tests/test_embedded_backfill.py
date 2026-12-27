@@ -99,8 +99,10 @@ _EXPECTED: dict[str, object] = {
 }
 #: scanned: every non-empty array. only_embedded: ``logo_only`` and
 #: ``upper_case_hash``.
+#: undecided: ``shown_pdf``, whose mark a type would decide and whose stored
+#: mail (``'r'``) holds no part at all.
 _RESULT = EmbeddedBackfill(scanned=11, changed=5, only_embedded=2, too_large=1,
-                           unparsable=0)
+                           undecided=1)
 
 
 @pytest.mark.parametrize("batch_rows", [1, 2, 100])
@@ -229,4 +231,4 @@ def test_a_synced_message_is_marked_and_the_backfill_agrees(
         cur.execute(f"SELECT m.id, {HAS_ATTACHMENT_SQL} FROM messages m")
         assert dict(cur.fetchall()) == {ids[0]: False, ids[1]: True}
     assert backfill_embedded(db_conn, dry_run=False) == EmbeddedBackfill(
-        scanned=2, changed=0, only_embedded=1, too_large=0, unparsable=0)
+        scanned=2, changed=0, only_embedded=1, too_large=0, undecided=0)

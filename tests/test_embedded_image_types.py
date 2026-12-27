@@ -4,13 +4,12 @@
 """When an embedded-image mark rests on a MIME type (#487).
 
 ``backfill-embedded-attachments`` has only the blob row's type to hand, which
-is the type of whichever mail brought those bytes first. ``rests_on_type``
+is the type of whichever mail brought those bytes first. ``parts_resting_on_type``
 says for which messages that matters, so only those are re-read for each
 part's own type.
 """
 from __future__ import annotations
 
-from itertools import product
 from typing import Any
 
 import pytest
@@ -20,7 +19,7 @@ from localmail.embedded_images import (
     Blob,
     mark_embedded,
     mark_shown,
-    rests_on_type,
+    parts_resting_on_type,
     shown_parts,
 )
 
@@ -89,7 +88,7 @@ def test_a_mark_rests_on_a_type_only_for_a_small_shown_part_without_an_image_nam
     type *could* decide, since the row's may be another mail's."""
     blobs = {} if size is None else {_SHA: Blob(size, mime)}
     shown = shown_parts([entry], _HTML)
-    assert rests_on_type([entry], shown, blobs=blobs) is decides
+    assert bool(parts_resting_on_type([entry], shown, blobs=blobs)) is decides
 
 
 @pytest.mark.parametrize("entry, size, decides", _CASES)
@@ -97,7 +96,7 @@ def test_the_type_changes_the_mark_exactly_where_the_mark_rests_on_it(
     entry, size, decides,
 ) -> None:
     """The differential that makes skipping the re-read safe: where
-    ``rests_on_type`` says no, no type gives another answer; where it says
+    ``parts_resting_on_type`` says no, no type gives another answer; where it says
     yes, some type does (so it is not broader than it has to be)."""
     shown = shown_parts([entry], _HTML)
     answers = {
@@ -108,18 +107,21 @@ def test_the_type_changes_the_mark_exactly_where_the_mark_rests_on_it(
     assert (len(answers) > 1) is decides
 
 
-def test_one_part_resting_on_a_type_is_enough() -> None:
-    entries = [_entry("logo.png"), _entry("attachment", sha=_OTHER_SHA)]
-    for first, second in product(_TYPES, repeat=2):
-        blobs = {_SHA: Blob(5_000, first), _OTHER_SHA: Blob(5_000, second)}
-        html = '<img src="cid:logo@x">'
-        # Both carry the id; the reading pane (and so the rule) follows the last.
-        assert rests_on_type(entries, shown_parts(entries, html), blobs=blobs)
-    assert not rests_on_type(entries[:1], shown_parts(entries[:1], _HTML),
-                             blobs={_SHA: Blob(5_000, "text/plain")})
+def test_the_parts_resting_on_a_type_are_named_by_their_hash() -> None:
+    """Lower-case, as a mail's own parts are keyed (``part_blobs``), so the
+    caller can ask whether the mail holds each of them."""
+    entries = [_entry("logo.png"), _entry("attachment", sha=_OTHER_SHA.upper()),
+               "odd"]
+    blobs = {_SHA: Blob(5_000, "text/plain"), _OTHER_SHA: Blob(5_000, None)}
+    # Both carry the id; the reading pane (and so the rule) follows the last.
+    shown = shown_parts(entries, _HTML)
+    assert parts_resting_on_type(entries, shown, blobs=blobs) == {_OTHER_SHA}
+    assert parts_resting_on_type(entries[:1], shown_parts(entries[:1], _HTML),
+                                 blobs=blobs) == frozenset()
 
 
 def test_an_upper_case_hash_is_looked_up_like_the_marking_does() -> None:
     entry = _entry("attachment", sha=_SHA.upper())
     shown = shown_parts([entry], _HTML)
-    assert rests_on_type([entry], shown, blobs={_SHA: Blob(5_000, "text/plain")})
+    assert parts_resting_on_type(
+        [entry], shown, blobs={_SHA: Blob(5_000, "text/plain")}) == {_SHA}

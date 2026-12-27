@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Horst Herb
 
 import hashlib
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
@@ -232,3 +233,25 @@ def test_part_blobs_refuses_rows_that_are_not_these_parts():
     parts = [Attachment(filename="a", mime_type="text/plain", payload=b"x")]
     with pytest.raises(ValueError):
         part_blobs([], parts)
+
+
+@pytest.mark.parametrize("image_first, marks", [
+    (True, [False, False]),
+    (False, [True, False]),
+])
+def test_write_attachments_judges_same_bytes_by_the_last_part_s_type(
+    db_conn, tmp_path: Path, image_first: bool, marks: list[bool],
+):
+    """One mail carrying the same bytes under two types: one map entry per
+    payload, the last part's (`part_blobs`). Both backfills use that map too,
+    so a message is marked the same whichever of the three writes it."""
+    kinds = [("image", "png"), ("application", "octet-stream")]
+    if not image_first:
+        kinds.reverse()
+    msg = EmailMessage()
+    msg["Message-Id"] = "<same-bytes@example.com>"
+    msg.set_content('<img src="cid:logo@x">', subtype="html")
+    msg.add_related(b"same", maintype=kinds[0][0], subtype=kinds[0][1], cid="<logo@x>")
+    msg.add_related(b"same", maintype=kinds[1][0], subtype=kinds[1][1])
+    rows = write_attachments(db_conn, parse_message(msg.as_bytes()), root=tmp_path)
+    assert [r.get("embedded") is True for r in rows] == marks

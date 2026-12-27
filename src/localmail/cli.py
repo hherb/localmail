@@ -936,9 +936,9 @@ def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None
     if result.too_large:
         click.echo(f"{result.too_large} left as attachments: "
                    "HTML body too large to check")
-    if result.unparsable:
-        click.echo("messages that could not be parsed, left as they were: "
-                   f"{result.unparsable} (see the log)")
+    if result.undecided:
+        click.echo("messages left as they were, a part's own type could not "
+                   f"be read: {result.undecided} (see the log)")
 
 
 @main.command("backfill-nested-attachments")

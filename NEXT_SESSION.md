@@ -84,9 +84,10 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
     blob row, which is #487's own mistake; such a message is now left alone;
   - three properties no test would have caught a regression in.
 - **Verification (DGX):** full suite 5,274 passed, 2 skipped; mypy no issues
-  in 178 files; CI green on both Pythons for the first three commits (see
-  "Exact commands" for the last); 34 mutations of the change, 33 caught. The
-  survivor cannot change a result (CLAUDE.md says why).
+  in 178 files; CI green on both Pythons at `a8d24f4`, the commit before
+  this file's last edit (`gh pr checks 489` is the authority); 34 mutations
+  of the change, 33 caught. The survivor cannot change a result (CLAUDE.md
+  says why).
 - **Not done:** the real (non-dry) run on the live archive. It would change
   nothing there, by the dry run.
 

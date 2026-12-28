@@ -7065,7 +7065,8 @@ for the full design.
       - `MAX_EMBED_SCAN_CHARS`, `_TAGS` and `_TOKENS` bound what is left: time
         is quadratic in nesting depth and in distinct attributes per tag. The
         worst shape found takes about 1 s. Past a cap nothing is embedded;
-        the backfill reports how many messages that is (4 on the DGX).
+        the backfill reports how many messages that is (4 on the DGX at
+        #483; 9 on 2026-12-28, after #486's backfill, not looked into).
       - Pinned by running hostile bodies in a child process with a 2 GB limit.
       - `sanitize_html` itself is **not** bounded: opening such a mail in
         `serve` still has the full cost (older than #365).
@@ -7089,6 +7090,8 @@ for the full design.
       `text/plain`, and 15 messages would have started counting as having
       attachments; the reverse (a document first stored as `image/…`, marked
       by the backfill and not by the writer) was reproduced in a test.
+      Deployed on the DGX on 2026-12-28 (`8aa6b5e`): the dry run reports
+      `0 of 8498` in 9.9 s.
       - **Only a message whose mark rests on a type is re-read.** The pure
         `embedded_images.parts_resting_on_type` names the parts the body
         shows that are small enough and whose file name does not say they

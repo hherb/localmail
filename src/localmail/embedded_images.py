@@ -86,37 +86,81 @@ def cid_map(entries: list[Any]) -> dict[str, str]:
     return out
 
 
-def _is_image(entry: dict[str, Any], blob: Blob) -> bool:
-    if (blob.mime_type or "").lower().startswith("image/"):
-        return True
+def _has_image_name(entry: dict[str, Any]) -> bool:
     name = entry.get("filename")
     return (isinstance(name, str)
             and PurePosixPath(name).suffix.lower() in _IMAGE_SUFFIXES)
 
 
-def mark_embedded(
-    entries: list[Any], body_html: str | None, *, blobs: Mapping[str, Blob],
+def _has_image_type(blob: Blob) -> bool:
+    return (blob.mime_type or "").lower().startswith("image/")
+
+
+def shown_parts(
+    entries: list[Any], body_html: str | None,
+) -> frozenset[tuple[str, str]]:
+    """The ``(Content-ID, sha256)`` of each stored part the HTML body shows
+    through ``<img src="cid:...">``. This is the step that scans the HTML."""
+    by_cid = cid_map(entries)
+    if not (body_html and by_cid):
+        return frozenset()
+    return frozenset((cid, by_cid[cid])
+                     for cid in embedded_image_cids(body_html) if cid in by_cid)
+
+
+def _small_shown_blob(
+    entry: dict[str, Any], shown: frozenset[tuple[str, str]],
+    blobs: Mapping[str, Blob],
+) -> Blob | None:
+    """The entry's blob if the body shows the part and it is small enough to
+    be embedded, else ``None``. What is left to ask is whether it is an
+    image."""
+    sha = entry.get("sha256")
+    if not isinstance(sha, str) or (_content_id(entry), sha) not in shown:
+        return None
+    blob = blobs.get(sha.lower())
+    if blob is None or blob.size > MAX_EMBEDDED_IMAGE_BYTES:
+        return None
+    return blob
+
+
+def parts_resting_on_type(
+    entries: list[Any], shown: frozenset[tuple[str, str]], *,
+    blobs: Mapping[str, Blob],
+) -> frozenset[str]:
+    """The parts whose mark a MIME type decides, by sha256 in lower-case hex:
+    the body shows the part, it is small enough, and its file name does not
+    say it is an image. ``shown`` is ``shown_parts(entries, body_html)``.
+
+    For a caller whose ``blobs`` may carry the wrong type. An
+    ``attachment_blobs`` row keeps the type of whichever mail brought the
+    bytes first, so ``embedded_backfill`` re-reads a mail for its parts' own
+    types exactly when this is not empty (#487), and wants each of these
+    parts from it. Where it is empty, no type in ``blobs`` changes what
+    ``mark_shown`` returns, and for each part it names some type would:
+    ``test_embedded_image_types.py`` pins both directions.
+    """
+    return frozenset(
+        entry["sha256"].lower() for entry in entries
+        if isinstance(entry, dict) and not _has_image_name(entry)
+        and _small_shown_blob(entry, shown, blobs) is not None)
+
+
+def mark_shown(
+    entries: list[Any], shown: frozenset[tuple[str, str]], *,
+    blobs: Mapping[str, Blob],
 ) -> list[Any]:
-    """``entries`` with the mark set exactly on the embedded images.
+    """``entries`` with the mark set exactly on the embedded images, given
+    what the body shows (``shown_parts``).
 
     ``blobs`` is keyed by ``sha256`` in lower-case hex; a part it does not
     name is of unknown size. Recomputes: a mark that no longer holds is
     dropped. Returns new entries in the same order; a malformed one passes
     through.
     """
-    by_cid = cid_map(entries)
-    shown: set[tuple[str, str]] = set()
-    if body_html and by_cid:
-        shown = {(cid, by_cid[cid])
-                 for cid in embedded_image_cids(body_html) if cid in by_cid}
-
     def _holds(entry: dict[str, Any]) -> bool:
-        sha = entry.get("sha256")
-        if not isinstance(sha, str) or (_content_id(entry), sha) not in shown:
-            return False
-        blob = blobs.get(sha.lower())
-        return (blob is not None and blob.size <= MAX_EMBEDDED_IMAGE_BYTES
-                and _is_image(entry, blob))
+        blob = _small_shown_blob(entry, shown, blobs)
+        return blob is not None and (_has_image_type(blob) or _has_image_name(entry))
 
     def _marked(entry: Any) -> Any:
         if not isinstance(entry, dict):
@@ -125,3 +169,11 @@ def mark_embedded(
         return {**bare, _KEY: True} if _holds(entry) else bare
 
     return [_marked(e) for e in entries]
+
+
+def mark_embedded(
+    entries: list[Any], body_html: str | None, *, blobs: Mapping[str, Blob],
+) -> list[Any]:
+    """``mark_shown`` over what ``body_html`` shows: the whole rule in one
+    call, for a caller that has each part's own size and type."""
+    return mark_shown(entries, shown_parts(entries, body_html), blobs=blobs)

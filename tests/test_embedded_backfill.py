@@ -99,7 +99,10 @@ _EXPECTED: dict[str, object] = {
 }
 #: scanned: every non-empty array. only_embedded: ``logo_only`` and
 #: ``upper_case_hash``.
-_RESULT = EmbeddedBackfill(scanned=11, changed=5, only_embedded=2, too_large=1)
+#: undecided: ``shown_pdf``, whose mark a type would decide and whose stored
+#: mail (``'r'``) holds no part at all.
+_RESULT = EmbeddedBackfill(scanned=11, changed=5, only_embedded=2, too_large=1,
+                           undecided=1)
 
 
 @pytest.mark.parametrize("batch_rows", [1, 2, 100])
@@ -127,15 +130,15 @@ def test_an_interrupted_run_keeps_the_finished_batches(
     db_conn, seeded, monkeypatch,
 ) -> None:
     monkeypatch.setattr(embedded_backfill, "BATCH_ROWS", 1)
-    real, calls = embedded_backfill.mark_embedded, []
+    real, calls = embedded_backfill.mark_shown, []
 
-    def _fail_on_second(entries, html, *, blobs):
+    def _fail_on_second(entries, shown, *, blobs):
         calls.append(1)
         if len(calls) == 2:
             raise RuntimeError("killed")
-        return real(entries, html, blobs=blobs)
+        return real(entries, shown, blobs=blobs)
 
-    monkeypatch.setattr(embedded_backfill, "mark_embedded", _fail_on_second)
+    monkeypatch.setattr(embedded_backfill, "mark_shown", _fail_on_second)
     with pytest.raises(RuntimeError):
         backfill_embedded(db_conn, dry_run=False)
     db_conn.rollback()
@@ -152,9 +155,9 @@ def test_a_real_run_holds_the_rows_it_is_rewriting(
     does ``backfill-nested-attachments`` (#484). Run at the same time, either
     could overwrite the other's change unless the read holds the row. A dry
     run writes nothing and must not hold up anything."""
-    real, outcomes = embedded_backfill.mark_embedded, []
+    real, outcomes = embedded_backfill.mark_shown, []
 
-    def _probe(entries, html, *, blobs):
+    def _probe(entries, shown, *, blobs):
         if not outcomes:
             with psycopg.connect(db_dsn) as other:
                 try:
@@ -164,9 +167,9 @@ def test_a_real_run_holds_the_rows_it_is_rewriting(
                 except psycopg.errors.LockNotAvailable:
                     outcomes.append("held")
                 other.rollback()
-        return real(entries, html, blobs=blobs)
+        return real(entries, shown, blobs=blobs)
 
-    monkeypatch.setattr(embedded_backfill, "mark_embedded", _probe)
+    monkeypatch.setattr(embedded_backfill, "mark_shown", _probe)
     backfill_embedded(db_conn, dry_run=dry_run)
     assert outcomes == ["free" if dry_run else "held"]
 
@@ -228,4 +231,4 @@ def test_a_synced_message_is_marked_and_the_backfill_agrees(
         cur.execute(f"SELECT m.id, {HAS_ATTACHMENT_SQL} FROM messages m")
         assert dict(cur.fetchall()) == {ids[0]: False, ids[1]: True}
     assert backfill_embedded(db_conn, dry_run=False) == EmbeddedBackfill(
-        scanned=2, changed=0, only_embedded=1, too_large=0)
+        scanned=2, changed=0, only_embedded=1, too_large=0, undecided=0)

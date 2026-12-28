@@ -13,6 +13,7 @@ from localmail.parser import (
     _decode_part_text,
     normalize_message_id,
     parse_message,
+    parse_attachments,
     parse_attachments_if_nested,
 )
 
@@ -390,6 +391,21 @@ def test_the_backfill_s_parse_agrees_with_the_full_one(raw):
     whole = parse_message(raw).attachments
     expected = whole if any(a.nested for a in whole) else []
     assert parse_attachments_if_nested(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    _eml.html_nested_related(),
+    _eml.html_nested_related(with_pdf=True, logo_name=None),
+    _eml.html_related_logo_only(),
+    _eml.html_with_mixed_parts(),
+    _eml.with_attachment(),
+    _eml.plain(),
+    b"r",
+])
+def test_parse_attachments_is_the_full_parse_s_list(raw):
+    """``embedded_backfill`` reads each part's own MIME type off this (#487),
+    so it must be the list the writer was handed, in the same order."""
+    assert parse_attachments(raw) == parse_message(raw).attachments
 
 
 def test_a_nested_part_whose_file_name_cannot_be_read_is_stored_nameless(monkeypatch):

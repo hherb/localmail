@@ -261,6 +261,15 @@ def _message(raw: bytes) -> EmailMessage:
     return msg
 
 
+def parse_attachments(raw: bytes) -> list[Attachment]:
+    """``parse_message(raw).attachments``, without the rest of the parse.
+
+    For ``embedded_backfill``, which needs each part's own MIME type (#487).
+    """
+    msg = _message(raw)
+    return _attachments(msg) + _nested_attachments(msg, _html_part(msg))
+
+
 def parse_attachments_if_nested(raw: bytes) -> list[Attachment]:
     """``parse_message(raw).attachments`` when any of them is ``nested``,
     else ``[]`` (#484).

@@ -914,6 +914,10 @@ def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None
     count as having attachments. Reads and writes the database only, and is
     safe to interrupt and re-run. Restart the daemon on the new version first,
     or it keeps storing messages without the mark.
+
+    A part is judged by its own MIME type, as it is when the mail arrives:
+    where only the type says whether a shown part is an image, the stored
+    mail is re-read for it.
     """
     from localmail.embedded_backfill import backfill_embedded
     with psycopg.connect(_dsn(ctx)) as conn:
@@ -932,6 +936,9 @@ def backfill_embedded_attachments_cmd(ctx: click.Context, dry_run: bool) -> None
     if result.too_large:
         click.echo(f"{result.too_large} left as attachments: "
                    "HTML body too large to check")
+    if result.undecided:
+        click.echo("messages left as they were, a part's own type could not "
+                   f"be read: {result.undecided} (see the log)")
 
 
 @main.command("backfill-nested-attachments")

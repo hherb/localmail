@@ -1,33 +1,27 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-28 (session 111, a short one: the final check of
-> #489, its deploy on the DGX, this handoff).** `main` is **`8aa6b5e`** (#489
-> merged). The only open PR is this handoff's own, on
-> `docs/handoff-111-489-deployed`.
+> **Status as of 2026-12-30 (session 112, a short one: the length limit for
+> scanning HTML bodies, its deploy on the DGX, this handoff).** `main` is
+> **`c9484cc`** (#491 merged). The only open PR is this handoff's own, on
+> `docs/handoff-112-491-deployed`.
 >
-> **The DGX runs `8aa6b5e`** (`api_minor` 8), deployed this session. Both
-> one-off backfills have run there, and `backfill-embedded-attachments` can
-> be run there again: its dry run reports 0 to change. **The Mac runs none
-> of it**: it still needs #476, #477, #478, #481, #483, #486 and #489
+> **The DGX runs `c9484cc`** (`api_minor` 8), deployed this session.
+> `backfill-embedded-attachments` ran there for real and re-marked 9
+> messages; its dry run now reports 0 to change. **The Mac runs none of
+> it**: it still needs #476, #477, #478, #481, #483, #486, #489 and #491
 > together, and it is not reachable from the DGX.
 >
-> **Sessions 110 and 111 ran on the DGX.** Session 111 changed nothing in
-> the live archive beyond the deploy: `init-db` found the schema up to date,
-> and the backfill was a dry run.
->
-> **Open issues: 21** (#487 closed with #489). **Open Dependabot alerts: 3**
-> (#71, #243, #245), each left open for a reason recorded in CLAUDE.md's
-> December round.
+> **Open issues: 21. Open Dependabot alerts: 3** (#71, #243, #245), each
+> left open for a reason recorded in CLAUDE.md's December round.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
 > hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing), and `~/src/localmail-wt/handoff-111`
+> the Mac (carried; ask before removing), and `~/src/localmail-wt/handoff-112`
 > on the DGX (this handoff's; remove it once its PR is merged:
-> `git worktree remove ~/src/localmail-wt/handoff-111`). The `fix-487`
-> worktree and its local branch are removed.
+> `git worktree remove ~/src/localmail-wt/handoff-112`).
 
 ## Project context (1-minute version)
 
@@ -42,92 +36,47 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### PR #489 (merged as `8aa6b5e`, deployed on the DGX): #487, the embedded-image backfill read the wrong MIME type
+### PR #491 (merged as `c9484cc`, deployed on the DGX): longer HTML bodies are scanned for the images they show
 
 | SHA | What |
 |---|---|
-| `4f9511e` | the fix and its tests |
-| `a40673a` | the slow test shard (below); README and CLAUDE.md for #487 |
-| `e8e9531` | README: the suite keeps its lock-probe database |
-| `e613118` | what the review found, below |
-| `5fc7c2b` | the final review's one finding (the slow test shard, below) |
-| others | this handoff |
+| `df1af76` | the length limit, 500,000 to 1,000,000 characters |
+| `02679af` | a new limit on length times distinct words, 10^10 |
 
-- **What was wrong:** `backfill-embedded-attachments` decided "is this shown
-  part an image" from the `attachment_blobs` row, which keeps the MIME type
-  of whichever mail brought those bytes first. The writer and
-  `backfill-nested-attachments` read the part's own type.
-- **What changed:** where only a MIME type can decide a mark (the body shows
-  the part, it is at most 1 MB, and its file name does not say it is an
-  image), the backfill re-reads the stored mail for the part's own type.
-  Every other message is handled as before, from the database alone.
-- **Where the mail cannot say** (it no longer parses, or does not hold the
-  part), the message is logged, counted in the command's output and left as
-  stored.
-- **Measured on the live DGX archive, read-only:** 369 of 8,498 messages with
-  stored parts need the re-read (2.3 s). The dry run takes about 10 s in all
-  and reports **0 messages to change**, where the deployed code reports 15.
-  No message was left undecided. It counts 3,296 messages with nothing but
-  embedded images, which leaves the 5,202 with attachments that session 109
-  counted.
-- **The reverse case is real too** (reproduced in a test, not found on the
-  DGX): a document whose bytes first arrived as `image/…` was marked by the
-  backfill and not by the writer.
-- **An independent review found no wrong result on the main path** (it
-  compared the backfill with the writer over 900 random mails with scrambled
-  blob-row types). It did find, all fixed in `e613118`:
-  - a dry run crashed if a message was deleted while it ran; the nested
-    backfill had the same fault;
-  - a stored entry the re-read mail does not hold was still judged by its
-    blob row, which is #487's own mistake; such a message is now left alone;
-  - three properties no test would have caught a regression in.
-- **Verification (DGX):** full suite 5,275 passed, 2 skipped; mypy no issues
-  in 178 files; CI green on both Pythons at `a32757b`, the PR's last
-  commit; 34 mutations of the change, 33 caught. The survivor cannot change
-  a result (CLAUDE.md says why).
-- **Deployed on the DGX (session 111):** pull, sync, `init-db` (schema
-  already up to date), both services restarted. `/v1/version` reports
-  `build_hash` `8aa6b5e`. The dry run of `backfill-embedded-attachments`
-  reports `0 of 8498` in 9.9 s with no "left as they were" line. Neither
-  journal has a WARNING or ERROR since the restart, bar onnxruntime's
-  GPU-device line, which was there before. The daemon stopped cleanly and
-  its five heartbeats are current.
-- **Not done:** the real (non-dry) run on the live archive. It would change
-  nothing there, by the dry run.
+- **Why:** the dry run printed `9 left as attachments: HTML body too large to
+  check`, where #483 had recorded 4. All 9 are newsletters of 506,575 to
+  787,448 characters. Five of them had no stored parts until #486's backfill,
+  so they were not counted before.
+- **What it changes:** all 9 hold only images their body shows, and no longer
+  count as having attachments.
+- **The recorded cost of a hostile mail was wrong.** `sanitize.py` said about
+  1 s; one tag with thousands of distinct attributes and then repeats took
+  7.8 s at the old limit, and 10-15 s at the new one alone. The second limit
+  brings it to 7.5-8.3 s. Other daemon threads keep running meanwhile.
+- **The two older hostile-body tests never reached the length limit** (one
+  body is refused, one is short), so a third now fills it.
+- **Verification (DGX):** 5,278 passed, 2 skipped; mypy no issues in 178
+  files; CI green on both Pythons at `02679af`. No separate code review was
+  run on this PR.
+- **Deploy:** `/v1/version` reports `build_hash` `c9484cc`; schema already up
+  to date; five heartbeats current; no WARNING or ERROR in either journal in
+  the first minute after the restart. The backfill updated 9 of 8,501
+  messages, and all their images were checked as marked in the database.
 
-### Also in #489: the slow test shard
+### Before it, sessions 110 and 111: PR #489
 
-- **Cause:** the tests of the session lock made a scratch database per run
-  and dropped it when the run ended. `DROP DATABASE` waits for a Postgres
-  checkpoint that syncs every file the test run created. The Postgres log
-  shows it: 321,168 files and 90.6 s after an 8-shard suite, 40,403 files
-  and 10.8 s for that shard alone. It was charged to whichever test ran
-  last, which is why the slow test kept changing.
-- **Fix:** the scratch database is named after the test database
-  (`localmail_test_lockprobe` by default), created once and kept. A
-  connection an earlier run left in it is closed at setup.
-- **The final review (session 111) found one fault in that setup** (fixed
-  in `5fc7c2b`):
-  it also tried to terminate an autovacuum worker that happened to be in
-  the scratch database, which a role that is not a superuser may not do.
-  The lock tests would then all have failed at setup. It closes clients'
-  connections only now. Not reproduced (the DGX and CI roles are
-  superusers); pinned with a parallel worker standing in. On CI the new
-  test ran on both Pythons (5,267 passed, was 5,266; 8 skipped as before).
-- **Result on the DGX:** the 8-shard suite takes **0:47**, was 2:16. A
-  single-process run takes 3:55; it was not timed before the change.
-- **CI did not get faster** (pytest step 272 s and 295 s, against 198 s and
-  256 s on `main`'s last run). The drop is cheap on a fresh CI container.
-- **Verification:** 11 mutations of the fixture, each caught.
+`backfill-embedded-attachments` reads a part's own MIME type where that
+decides (#487), and the test suite keeps its lock-probe database, which took
+the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
+`docs/handoffs/2026-12-28T052607-utc-489-deployed.md`.
 
 ## What's next
 
 ### 0. **Merge this handoff's PR** (yours, 1 minute)
-- Docs only: this file, its snapshot under `docs/handoffs/`, and two lines
-  in CLAUDE.md. Then `git -C ~/src/localmail pull --ff-only` on the DGX (no
-  restart needed) and remove the `handoff-111` worktree.
+- Docs only: this file and its snapshot under `docs/handoffs/`. Then `git -C ~/src/localmail pull --ff-only` on the DGX (no
+  restart needed) and remove the `handoff-112` worktree.
 
-### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486 and #489)
+### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489 and #491)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
@@ -140,7 +89,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   should then change 0 (#489; before it, a re-run was wrong, #487). A second
   `backfill-nested-attachments` should store 0. The first re-reads some
   stored mail (369 of 8,498 messages on the DGX, 2 s), so allow it a minute
-  there.
+  there. A `too large to check` line is possible there and is not a fault.
 - **Acceptance:** `/v1/version` reports `api_minor` 8; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -216,30 +165,21 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## Rulings made this session
 
-Yours (session 111): you merged #489, then asked for its deploy on the DGX,
-the removal of the `fix-487` worktree and this handoff. Session 110: none.
+Yours (session 112): raise the length limit to 1,000,000; add the limit on
+length times distinct words; deploy #491 on the DGX; remove its worktree and
+write this handoff.
 
-Mine, made while building (say if you want any of them changed):
-1. **#487 was the issue to build.** The first three items of the last
-   handoff need the Mac or a browser.
-2. **Option 1 of #487's three**, narrowed: the backfill re-reads a stored
-   mail for its parts' own types, but only where a type can decide. Option 2
-   (store the type on the entry) changes the wire and needs its own
-   backfill; option 3 keeps marks a changed size limit should remove.
-3. **A message whose mail cannot name a deciding part's type is left as
-   stored**, not judged by its blob row: the row's type is the thing #487
-   shows to be unreliable. That covers a mail that no longer parses and a
-   stored entry the re-read mail does not hold.
-4. **A part of the mail with no blob row stays "of unknown size"** (so it
-   counts as an attachment), as it does for a message that is not re-read.
-5. **The lock tests' scratch database is kept between runs** instead of
-   dropped. It leaves one small database per test database in the cluster
-   (`localmail_test_lockprobe` on the DGX, next to the live archive).
-6. **(Session 111) `/finalcheck`'s review ran as the built-in `code-review`
-   at high effort.** The skill names `pr-review-toolkit:review-pr`, which is
-   not installed on the DGX.
-7. **(Session 111) The final review's finding was fixed in the PR**, not
-   filed: one predicate and one test.
+Mine (session 112): the product limit is 10^10, the old limits' own maximum
+(500,000 x 20,000). The closest DGX body inside the other limits is at
+8.6 x 10^9.
+
+Carried from sessions 110 and 111 (mine; say if you want any changed):
+- A message whose mail cannot name a deciding part's type is left as stored,
+  and a part with no blob row stays "of unknown size" (it counts).
+- The lock tests' scratch database is kept between runs
+  (`localmail_test_lockprobe` on the DGX, next to the live archive).
+- `/finalcheck` runs the built-in `code-review` at high effort on the DGX;
+  the skill it names, `pr-review-toolkit:review-pr`, is not installed there.
 
 Carried from session 109 (mine): nested parts are stored after the mail's
 other parts; only a `multipart/related` on the way to the HTML body is read
@@ -276,8 +216,9 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 
 0000000a. **`serve` parses a hostile mail's HTML without a bound when someone
           opens it** (carried from 108, needs your decision; not filed
-          because the repository is public). #483 bounded the parse that
-          runs when mail arrives, not this one.
+          because the repository is public). #483 and #491 bounded the
+          parse that runs when mail arrives, not this one. More pressing
+          since #491, whose public text describes the slow shape.
 0000000b. **The GUI toggle was tested in jsdom, not in a window** (item 2).
           Its styling in particular is unseen. A GUI built before #486
           still lists every logo, more of them once the backfill has run.
@@ -294,10 +235,9 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 0000000e. **On the Mac, do not re-run `backfill-embedded-attachments`
           before #489 is deployed there** (#487). It arrives with the rest
           in item 1. On the DGX the command is safe again.
-0000000e2. **The DGX dry run prints `9 left as attachments: HTML body too
-          large to check`**, where CLAUDE.md recorded 4 at #483. Messages
-          with stored parts have grown from 7,686 to 8,498 since (#486's
-          backfill, and new mail), which may be all of it. Not looked into.
+0000000e2. **A hostile mail can still hold up the thread storing it for
+          about 8 s** (#491), and a sender can send many. Other threads keep
+          running. Before #491 it was the same, only recorded wrongly.
 0000000f. **`backfill-embedded-attachments` parses stored mail since #489**
           for the messages where a type decides (369 on the DGX). A message
           whose mail no longer parses, or does not hold the part, is left
@@ -437,9 +377,9 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5275 passed, 2 skipped, 3:55 (session 110, on #489); Mac 4784 (session 102)
-# Faster (0:47 on the DGX with 8, on #489):
-# split tests/test_*.py into 8 lists and run 8 pytest processes at once, each
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5278 passed, 2 skipped (session 112, on #491, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+# Faster (0:37 on the DGX with 12, on #491):
+# split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N). Never two on one. Drop the databases and their
 # _lockprobe siblings AFTER the results are printed, in the background: the

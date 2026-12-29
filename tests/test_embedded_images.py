@@ -237,6 +237,25 @@ def test_a_body_past_the_token_cap_embeds_nothing(monkeypatch) -> None:
     assert embedded_image_cids(html + " two words") == frozenset()
 
 
+def test_a_body_past_the_length_times_tokens_cap_embeds_nothing(monkeypatch) -> None:
+    html = '<img src="cid:logo@x">'  # 4 tokens, see above
+    monkeypatch.setattr(sanitize, "MAX_EMBED_SCAN_CHARS_X_TOKENS", 4 * len(html))
+    assert embedded_image_cids(html) == {"logo@x"}
+    assert embedded_image_cids(html + "=") == frozenset(), "longer, no new token"
+
+
+def test_a_body_at_both_the_length_and_the_token_cap_is_refused() -> None:
+    """One tag with thousands of distinct attributes and then repeats of the
+    last: each repeat is compared with every one before it. Inside both caps,
+    and 10-15 s of parsing."""
+    names = [chr(0x20000 + i) for i in range(19_900)]
+    body = "<img " + " ".join(names) + " "
+    body += (names[-1] + " ") * ((999_000 - len(body)) // 2) + ">"
+    assert len(body) <= sanitize.MAX_EMBED_SCAN_CHARS
+    assert sanitize.too_large_to_scan(body)
+    assert not sanitize.too_large_to_scan(body[:400_000])
+
+
 def test_the_caps_admit_real_mail() -> None:
     """The longest newsletter body on the DGX whose parts are all images it
     shows held 787,448 characters; the most among those was 16,756 tags and
@@ -244,6 +263,8 @@ def test_the_caps_admit_real_mail() -> None:
     assert 16_756 < sanitize.MAX_EMBED_SCAN_TAGS <= 30_000
     assert 9_824 < sanitize.MAX_EMBED_SCAN_TOKENS <= 20_000
     assert 787_448 < sanitize.MAX_EMBED_SCAN_CHARS <= 1_000_000
+    # The most of any DGX body inside the other caps.
+    assert 709_641 * 12_064 < sanitize.MAX_EMBED_SCAN_CHARS_X_TOKENS <= 10**10
 
 
 _N = 14_800
@@ -279,8 +300,8 @@ def test_a_hostile_body_that_fills_the_length_cap_is_parsed_in_bounds() -> None:
     tags with 14 attributes each, and has to be parsed, not refused."""
     code = (
         "from localmail.api.sanitize import embedded_image_cids as f\n"
-        "names = [chr(0x20000 + i) for i in range(19_000)]\n"
-        "body = ''.join('<div ' + ' '.join(names[i % 1_300 * 14:][:14]) + '>'\n"
+        "names = [chr(0x20000 + i) for i in range(9_800)]\n"
+        "body = ''.join('<div ' + ' '.join(names[i % 700 * 14:][:14]) + '>'\n"
         "               for i in range(26_000)) + '<img src=\"cid:l@x\">'\n"
         "body += 'x ' * ((900_000 - len(body)) // 2)\n"
         "print(len(body), sorted(f(body)))")

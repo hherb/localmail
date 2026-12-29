@@ -7062,7 +7062,8 @@ for the full design.
       - `_BLANKED_TAGS_RE` blanks formatting tags first. An HTML parser
         re-opens unclosed ones in every later block, so an 89 KB body took
         8.7 GB. The length and tag caps alone did not stop it.
-      - `MAX_EMBED_SCAN_CHARS`, `_TAGS` and `_TOKENS` bound what is left: time
+      - `MAX_EMBED_SCAN_CHARS`, `_TAGS`, `_TOKENS` and `_CHARS_X_TOKENS` bound
+        what is left: time
         is quadratic in nesting depth, and grows with body length times the
         distinct attributes on one tag. Past a cap nothing is embedded; the
         backfill reports how many messages that is.
@@ -7071,12 +7072,17 @@ for the full design.
         the 4 counted at #483, and 5 whose only parts came with #486's
         backfill. All their parts are images the body shows; each scan takes
         10-20 ms. One body with stored parts is still past the caps.
-      - **The worst shape found costs 10-15 s at the caps, not the "about
-        1 s" recorded at #483** (7.8 s at the old length cap): one tag with
-        20,000 distinct attributes, then repeats of the last. 64 MB, and nh3
-        releases the GIL, so only the thread storing that mail waits. The two
-        older hostile bodies are refused or short, so they never tested the
-        length cap; a third fills it.
+      - **The worst shape found costs about 8 s at the caps, not the "about
+        1 s" recorded at #483**: one tag with thousands of distinct
+        attributes, then repeats of the last, each compared with all of them.
+        67 MB, and nh3 releases the GIL, so only the thread storing that mail
+        waits.
+      - **`MAX_EMBED_SCAN_CHARS_X_TOKENS` (10^10) is what kept that at the old
+        cap's cost** when the length cap doubled; without it the same shape
+        took 10-15 s. The closest DGX body inside the other caps is at
+        8.6 x 10^9 (709,641 characters, 12,064 tokens).
+      - The two older hostile bodies are refused or short, so they never
+        tested the length cap; a third fills it.
       - Pinned by running hostile bodies in a child process with a 2 GB limit.
       - `sanitize_html` itself is **not** bounded: opening such a mail in
         `serve` still has the full cost (older than #365).

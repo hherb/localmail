@@ -238,11 +238,12 @@ def test_a_body_past_the_token_cap_embeds_nothing(monkeypatch) -> None:
 
 
 def test_the_caps_admit_real_mail() -> None:
-    """The most any body with attachments on the DGX held: 16,756 tags and
-    9,824 distinct tokens. Four were longer than the length cap."""
+    """The longest newsletter body on the DGX whose parts are all images it
+    shows held 787,448 characters; the most among those was 16,756 tags and
+    9,824 distinct tokens."""
     assert 16_756 < sanitize.MAX_EMBED_SCAN_TAGS <= 30_000
     assert 9_824 < sanitize.MAX_EMBED_SCAN_TOKENS <= 20_000
-    assert sanitize.MAX_EMBED_SCAN_CHARS == 500_000
+    assert 787_448 < sanitize.MAX_EMBED_SCAN_CHARS <= 1_000_000
 
 
 _N = 14_800
@@ -269,6 +270,28 @@ def test_a_hostile_body_cannot_exhaust_the_daemon(body: str) -> None:
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit)))
     assert done.returncode == 0, done.stderr[-500:]
     assert done.stdout.strip() in ("['l@x']", "[]")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs an enforced RLIMIT_AS")
+def test_a_hostile_body_that_fills_the_length_cap_is_parsed_in_bounds() -> None:
+    """The bodies above are refused or far shorter than the length cap, so
+    they say nothing about its value. This one is 900,000 characters of nested
+    tags with 14 attributes each, and has to be parsed, not refused."""
+    code = (
+        "from localmail.api.sanitize import embedded_image_cids as f\n"
+        "names = [chr(0x20000 + i) for i in range(19_000)]\n"
+        "body = ''.join('<div ' + ' '.join(names[i % 1_300 * 14:][:14]) + '>'\n"
+        "               for i in range(26_000)) + '<img src=\"cid:l@x\">'\n"
+        "body += 'x ' * ((900_000 - len(body)) // 2)\n"
+        "print(len(body), sorted(f(body)))")
+    limit = 2 << 30
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit)))
+    assert done.returncode == 0, done.stderr[-500:]
+    length, _, cids = done.stdout.strip().partition(" ")
+    assert int(length) > 890_000
+    assert cids == "['l@x']"
 
 
 @pytest.mark.parametrize("exc", [KeyboardInterrupt, ValueError])

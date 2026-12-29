@@ -179,14 +179,16 @@ _CID_RE = re.compile(r"^cid:(.+)$", re.IGNORECASE)
 
 #: ``embedded_image_cids`` does not parse a body past any of these. It runs
 #: when mail arrives, so what a sender can make it cost matters. nh3's time
-#: grows with the square of the nesting depth and of the distinct attributes
-#: on one tag; at the caps the worst shape found takes about 1 s on the DGX.
+#: grows with the square of the nesting depth, and with the length of the body
+#: times the distinct attributes on one tag. At the caps the worst shape found
+#: (one tag, 20,000 distinct attributes, then repeats) takes 10 to 15 s and
+#: 64 MB on the DGX; nh3 lets other threads run meanwhile.
 #: Tags are counted as ``<``, closing ones included. A token is a run without
 #: an HTML space, ``/``, ``>`` or ``=``: every attribute name ends one, so the
-#: distinct tokens bound the distinct attributes. Real mail stays well inside:
-#: the most in any body with attachments there was 16,756 tags and 9,824
-#: tokens, and 4 were longer than 500,000 characters.
-MAX_EMBED_SCAN_CHARS = 500_000
+#: distinct tokens bound the distinct attributes. Of 7,986 bodies with stored
+#: parts there, 12 are longer than 500,000 characters and one is past a cap
+#: (1,273,504 characters, 22,101 tokens).
+MAX_EMBED_SCAN_CHARS = 1_000_000
 MAX_EMBED_SCAN_TAGS = 30_000
 MAX_EMBED_SCAN_TOKENS = 20_000
 

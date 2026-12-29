@@ -7063,10 +7063,20 @@ for the full design.
         re-opens unclosed ones in every later block, so an 89 KB body took
         8.7 GB. The length and tag caps alone did not stop it.
       - `MAX_EMBED_SCAN_CHARS`, `_TAGS` and `_TOKENS` bound what is left: time
-        is quadratic in nesting depth and in distinct attributes per tag. The
-        worst shape found takes about 1 s. Past a cap nothing is embedded;
-        the backfill reports how many messages that is (4 on the DGX at
-        #483; 9 on 2026-12-28, after #486's backfill, not looked into).
+        is quadratic in nesting depth, and grows with body length times the
+        distinct attributes on one tag. Past a cap nothing is embedded; the
+        backfill reports how many messages that is.
+      - **The length cap is 1,000,000** (500,000 until 2026-12-29). Nine DGX
+        newsletters of 506,575 to 787,448 characters were past the old one:
+        the 4 counted at #483, and 5 whose only parts came with #486's
+        backfill. All their parts are images the body shows; each scan takes
+        10-20 ms. One body with stored parts is still past the caps.
+      - **The worst shape found costs 10-15 s at the caps, not the "about
+        1 s" recorded at #483** (7.8 s at the old length cap): one tag with
+        20,000 distinct attributes, then repeats of the last. 64 MB, and nh3
+        releases the GIL, so only the thread storing that mail waits. The two
+        older hostile bodies are refused or short, so they never tested the
+        length cap; a third fills it.
       - Pinned by running hostile bodies in a child process with a 2 GB limit.
       - `sanitize_html` itself is **not** bounded: opening such a mail in
         `serve` still has the full cost (older than #365).

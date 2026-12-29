@@ -1171,7 +1171,7 @@ send), after the mail's other parts; messages stored before
 [#484](https://github.com/hherb/localmail/issues/484) was fixed gain them from
 `localmail backfill-nested-attachments`. A `cid:` reference in
 CSS or in a `background` attribute is not recognised and leaves the image
-counted, as does an unusually large HTML body (over 500,000 characters, 30,000
+counted, as does an unusually large HTML body (over 1,000,000 characters, 30,000
 tags or 20,000 distinct words). Messages stored before the upgrade count as
 they did until `localmail backfill-embedded-attachments` has run.
 An apostrophe or unclosed quote in `query` (`O'Brien`, `don't`) no longer

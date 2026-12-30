@@ -4,7 +4,7 @@
 > #498, a dash in front of a search operator).** `main` is **`43d3f00`**
 > (#497, the from_me notes put back into `docs/dev/`). **PR #499 is open**,
 > on `fix/496-negated-fixed-shape-operator`: both changes, their docs and
-> this handoff. Its last commit before the handoff is `bdce70b`.
+> this handoff. `/finalcheck` reviewed it; the fixes are `1c1b56a`.
 >
 > **The DGX runs `39a9857`** (`api_minor` 9), which holds #494 and #495.
 > #497 is docs only. **#499 is not deployed anywhere.** **The Mac runs none
@@ -12,7 +12,8 @@
 > #489, #491, #494 and now #499 together, and it is not reachable from the
 > DGX.
 >
-> **Open issues: 23** (#496 and #498, which is new, close when #499 merges).
+> **Open issues: 24** (#498 and #500 are new; #496 and #498 close when #499
+> merges, #500 stays open).
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
@@ -47,6 +48,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | `fe92c59` | #496: `-from_me:`, `-has:`, `-after:`, `-before:`, `-account_id:`, `-folder_id:` are refused by name |
 | `b2be8e2` | the from_me notes that came with #497 say so |
 | `bdce70b` | #498: `-from:` and the other text operators leave mail out |
+| `1c1b56a` | the review's fixes, below |
 | the handoff commits | this file; the first (`fc60cfd`) predates #498 |
 
 - **Both were silent misreadings.** Postgres splits such a token at the
@@ -67,9 +69,24 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   exclusion; a ranked search unchanged at about 1.3 s.
 - **Where:** `search/text_filters.py`, `api/filter_values.py`,
   `query._parse_negated`; the reasons are in `docs/dev/gui-server.md`.
-- **Verification (DGX):** 5,578 passed, 2 skipped; GUI 557 passed; mypy no
-  issues in 181 files; 38 mutations (14 for #496, 24 for #498), each
-  caught. **No independent review was run**; `/finalcheck` would do one.
+- **The review (four reviewers) changed behaviour:**
+  - `%`, `_` and `\` are literal in `from`, `to`, `subject` and `label`,
+    **positive filters included**. `-from:john_doe` hid `johnXdoe` too, and
+    `label:INBO\` was a 500, on `main` as well.
+  - Now refused: `-from: alice` (it still required "alice"), `-lang:german`
+    and `not_lang: "en-US"` (they excluded nothing), and an exclusion next
+    to an `OR` (the `OR` became a required word). The positive operators
+    still do the last one: #500, filed.
+  - `-folder:` and `-label:` with a name nothing has log a warning. The docs
+    used `-folder:Trash`, which leaves nothing out on Gmail.
+- **Reviewed and left as it is:** over MCP the string `"null"` for any text
+  parameter is dropped by FastMCP (`subject="null"` too); an unclosed quote
+  runs to the end of the query; in the GUI, Apply turns `--from:o'brien`
+  into an excluded phrase instead of the refusal.
+- **Verification (DGX):** 5,668 passed, 2 skipped; GUI 557 passed (before
+  the review, which did not touch it); mypy no issues in 181 files; 46
+  mutations (14 for #496, 24 for #498, 8 for the review's fixes), each
+  caught. The speed figures above predate the review.
 
 ### #494 deployed on the DGX (`39a9857`, 14:30 AEDT)
 
@@ -214,10 +231,14 @@ Mine (session 114; say if you want any changed):
 - **`not_` as the prefix, the same name over HTTP and MCP** (`not_from`,
   although MCP's positive filter is `from_addr`).
 - **Unknown is kept by an exclusion**, as above.
-- **Two dashes are refused**, an empty string in a `not_…` filter too, and
+- **Two dashes are refused**, an empty value too (query and `not_…` filter),
+  a language that is no two-letter code, an `OR` next to an exclusion, and
   more than 100 exclusions in one query.
-- **`-account:` with a name no account has excludes nothing** and logs a
-  warning; a refusal would tell an API user which names exist.
+- **`-account:`, `-folder:` or `-label:` with a name nothing has excludes
+  nothing** and logs a warning; a refusal would tell an API user which names
+  exist.
+- **`%` and `_` stopped being wildcards in the positive filters too**
+  (undocumented; a `label:%Trash%` you type finds nothing now).
 - **#498 went into #499**, not into a second PR on top of it.
 - **I removed the `claude-md-split` worktree and both merged local
   branches** after checking they were clean and fully on `main`.
@@ -237,8 +258,8 @@ Carried from sessions 110 and 111 (mine):
   and a part with no blob row stays "of unknown size" (it counts).
 - The lock tests' scratch database is kept between runs
   (`localmail_test_lockprobe` on the DGX, next to the live archive).
-- `/finalcheck` runs the built-in `code-review` at high effort on the DGX;
-  the skill it names, `pr-review-toolkit:review-pr`, is not installed there.
+- `/finalcheck`'s review skill, `pr-review-toolkit:review-pr`, is installed
+  on the DGX now (session 114); before that it ran the built-in one.
 
 Carried from session 109 (mine): nested parts are stored after the mail's
 other parts; only a `multipart/related` on the way to the HTML body is read
@@ -262,7 +283,7 @@ Carried from session 108 (yours): codes next to punctuation are left alone
   arm 4), not `COALESCE(internal_date, date_sent)`.
 - `estimate-upgrade` under-projects `0040` (about 4.7 s for the DGX copy;
   7–9 s measured).
-- `searcher.py:885` still says "four arms"; two older entries still say
+- `searcher.py`'s pool code still says "four arms"; two older entries still say
   `4 * candidates_per_arm` (`docs/dev/gui-server.md`) and "one `ORDER BY
   m.date_sent`" (`docs/dev/schema.md`);
   `_TS_WEIGHT_LABELS` is defined below its use; three test files re-declare
@@ -278,9 +299,10 @@ In this list #477 is merged; on the Mac it is not deployed yet.
           the like become errors, and `-from:…` now excludes. Whether
           kastellan or a saved query sends either was not checked. How the
           error looks in the desktop GUI's window was not checked.
-000000000b. **An exclusion takes `%` and `_` as wildcards** for `from`, `to`,
-          `subject` and `label`, exactly as the positive filters do.
-000000000c. **On the command line a query starting with a dash needs `--`**
+000000000b. **`from:`, `to:`, `subject:` and `label:` no longer take `%` and
+          `_` as wildcards.** Whether kastellan or a saved query relied on
+          that was not checked.
+000000000c. **On the command line an argument starting with a dash needs `--`**
           (`localmail search -- "-from:x"`). True for `-word` before too;
           documented now.
 00000000a. **A default search hit has one more key, `from_me`** (#494). A

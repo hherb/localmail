@@ -3365,8 +3365,8 @@ for the full design.
     index *i* (review: it used to drop them). HTTP only (#368).
   - **`filters.attachment_name` / DSL `attachment_name:`** (item 4) keeps
     messages where some file name contains the value: `strpos(lower(…),
-    lower(%s))`, so `_`/`%` are literal (unlike the `ILIKE` substring
-    filters beside it). The rule is `attachment_names.NAME_CONTAINS_SQL`,
+    lower(%s))`, so `_`/`%` are literal (the `ILIKE` substring
+    filters beside it escape them since #498). The rule is `attachment_names.NAME_CONTAINS_SQL`,
     composed by `_filter_sql`, so every arm and the date walk apply it.
     Unindexed — measured on the 132k Mac archive, a name matching nothing
     walks the whole archive in ~0.2 s warm. MCP has the parameter too.

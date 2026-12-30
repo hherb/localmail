@@ -170,6 +170,9 @@ src/localmail/
     arm_attachment_text.py # arm 5: tsvector FTS over attachment chunks (#475)
     attachment_hits.py # the date walk's snippet for an attachment-only hit
     retrieval_plan.py # PREPARE_RETRIEVAL + jit off: how retrieval is planned
+    sender_identity.py # pure: FROM_ME_SQL / SENDER_KEY_SQL / is_from_me +
+                    #   fetch_my_addresses — the one "the user sent this"
+                    #   rule, filter and hit flag alike (#493)
 migrations/         # 0001_init.sql … 0040_attachment_chunks_fts.sql
 gui/                # Tauri 2 + Svelte 5 desktop client (see gui/README.md and
                     #   "Desktop GUI admin mode" below); Rust in gui/src-tauri
@@ -190,6 +193,7 @@ tests/
   _pool_leaks.py    # pool seams + the rules that keep them patched (#321)
   _snippet_width_rules.py # AST rule: no hand-written snippet-width check (#390)
   _search_response_fakes.py # real search_response(...) pages for MCP fakes (#358)
+  _resolved_query.py # a parsed query with its "me" addresses resolved (#493)
   _attachment_text_corpus.py # seeded archive for the #475 keyword tests
   _fake_google_oauth.py, _attachment_corpus.py
   _eml.py           # MIME fixture builders (no .eml files on disk)

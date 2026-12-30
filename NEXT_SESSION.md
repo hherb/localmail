@@ -1,27 +1,29 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 112, a short one: the length limit for
-> scanning HTML bodies, its deploy on the DGX, this handoff).** `main` is
-> **`c9484cc`** (#491 merged). The only open PR is this handoff's own, on
-> `docs/handoff-112-491-deployed`.
+> **Status as of 2026-12-30 (session 113: #493, the `from_me` field and
+> filter).** `main` is **`849152e`** (#492, the session 112 handoff). **PR
+> #494 is open**, on `feat/493-from-me`: the feature, its docs and this
+> handoff. CI is green on both Pythons at `a208e00`, its last code commit.
 >
-> **The DGX runs `c9484cc`** (`api_minor` 8), deployed this session.
-> `backfill-embedded-attachments` ran there for real and re-marked 9
-> messages; its dry run now reports 0 to change. **The Mac runs none of
-> it**: it still needs #476, #477, #478, #481, #483, #486, #489 and #491
-> together, and it is not reachable from the DGX.
+> **The DGX runs `c9484cc`** (`api_minor` 8). Its tree is at `849152e`, which
+> differs in docs only, so nothing was restarted. **#494 is not deployed
+> anywhere.** **The Mac runs none of the December work**: it still needs
+> #476, #477, #478, #481, #483, #486, #489, #491 and now #494 together, and
+> it is not reachable from the DGX.
 >
-> **Open issues: 21. Open Dependabot alerts: 3** (#71, #243, #245), each
-> left open for a reason recorded in CLAUDE.md's December round.
+> **Open issues: 23** (#493 closes when #494 merges; #496 is new).
+> **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
+> reason recorded in CLAUDE.md's December round.
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
 > hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing), and `~/src/localmail-wt/handoff-112`
-> on the DGX (this handoff's; remove it once its PR is merged:
-> `git worktree remove ~/src/localmail-wt/handoff-112`).
+> the Mac (carried; ask before removing), and `~/src/localmail-wt/from-me`
+> on the DGX (this PR's; remove it once #494 is merged:
+> `git worktree remove ~/src/localmail-wt/from-me`). The `handoff-112`
+> worktree is removed.
 
 ## Project context (1-minute version)
 
@@ -36,47 +38,81 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### PR #491 (merged as `c9484cc`, deployed on the DGX): longer HTML bodies are scanned for the images they show
+### PR #494 (open, not merged): #493, mail the user sent is marked, and a search can filter on it
 
 | SHA | What |
 |---|---|
-| `df1af76` | the length limit, 500,000 to 1,000,000 characters |
-| `02679af` | a new limit on length times distinct words, 10^10 |
+| `018d768` | the feature and its tests |
+| `112ce68` | README, MCP guide, manual, CLAUDE.md; two tests a mutation run asked for |
+| `a208e00` | what the review found, below |
+| after it | this handoff |
 
-- **Why:** the dry run printed `9 left as attachments: HTML body too large to
-  check`, where #483 had recorded 4. All 9 are newsletters of 506,575 to
-  787,448 characters. Five of them had no stored parts until #486's backfill,
-  so they were not counted before.
-- **What it changes:** all 9 hold only images their body shows, and no longer
-  count as having attachments.
-- **The recorded cost of a hostile mail was wrong.** `sanitize.py` said about
-  1 s; one tag with thousands of distinct attributes and then repeats took
-  7.8 s at the old limit, and 10-15 s at the new one alone. The second limit
-  brings it to 7.5-8.3 s. Other daemon threads keep running meanwhile.
-- **The two older hostile-body tests never reached the length limit** (one
-  body is refused, one is short), so a third now fills it.
-- **Verification (DGX):** 5,278 passed, 2 skipped; mypy no issues in 178
-  files; CI green on both Pythons at `02679af`. No separate code review was
-  run on this PR.
-- **Deploy:** `/v1/version` reports `build_hash` `c9484cc`; schema already up
-  to date; five heartbeats current; no WARNING or ERROR in either journal in
-  the first minute after the restart. The backfill updated 9 of 8,501
-  messages, and all their images were checked as marked in the database.
+- **What it adds:** `from_me` (true or false) on every search hit, every
+  `/v1/messages` and `/v1/changes` row and the message detail. A search
+  filter `filters.from_me`, with the query operator `from_me:true` /
+  `from_me:false`. `api_minor` 9. The MCP `search` tool takes `from_me`,
+  and the MCP tools' rows carry the field.
+- **The rule:** the sender's address equals the address of one of the
+  caller's accounts; case and surrounding spaces, tabs and line breaks are
+  ignored. A message with no sender is `false`.
+- **Whose accounts:** the accounts the calling localmail user or API key is
+  granted (your ruling). The CLI has no user and compares with every
+  account. A restricted key learns nothing about accounts it cannot see.
+- **The limit:** it repeats the `From:` header, which anyone can write. The
+  docs and the MCP tool description say so.
+- **Where the rule lives:** `src/localmail/search/sender_identity.py`.
+  Postgres normalises both addresses with one expression. The filter
+  compares in SQL and the field in Python, bound by a test over the same
+  rows. CLAUDE.md has the reasons.
+- **Beyond the issue:** `/v1/changes` rows carry the flag too, so both
+  listings have one row shape. `has:` and `from_me:` now share one parser
+  for two-valued operators.
+- **An independent review found no leak and no dropped filter.** It found,
+  all fixed in `a208e00`:
+  - the MCP tool read `"yes"` and `1` as true (the SDK's argument model is
+    lax); the parameter is a strict boolean now;
+  - the docs said localmail stores no folder role, repeating the issue. It
+    stores the IMAP folder flags (`mailboxes.flags`, `\Sent` included
+    where the server reports it), so a Sent-folder check is possible, just
+    not built.
+- **The review also found #496** (filed, not changed): `-from_me:true` and
+  `-has:attachment` are read as free text, so the search runs unfiltered.
+  It was so before this PR for `has:`.
+- **Measured on the live DGX archive, read-only** (40,311 messages, 39 of
+  them from the user): the date page takes 1.7 ms unfiltered, 1.6 ms with
+  `from_me:false` and 76 ms with `from_me:true`, which reads the whole
+  archive to fill a page. There is no index for it.
+- **Verification (DGX):** 5,397 passed, 2 skipped; mypy no issues in 179
+  files; CI green on both Pythons; 32 mutations of the change, each caught
+  (two needed a new test first).
+- **Not done:** a `localmail search` flag (the operator works in the query
+  text); more than one address per account; a Sent-folder check.
 
-### Before it, sessions 110 and 111: PR #489
+### Before it, session 112: PR #491
 
-`backfill-embedded-attachments` reads a part's own MIME type where that
-decides (#487), and the test suite keeps its lock-probe database, which took
-the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
-`docs/handoffs/2026-12-28T052607-utc-489-deployed.md`.
+HTML bodies up to 1,000,000 characters are scanned for the images they
+show, with a second limit on length times distinct words. Deployed on the
+DGX. Details are in CLAUDE.md and
+`docs/handoffs/2026-12-29T233122-utc-491-deployed.md`.
 
 ## What's next
 
-### 0. **Merge this handoff's PR** (yours, 1 minute)
-- Docs only: this file and its snapshot under `docs/handoffs/`. Then `git -C ~/src/localmail pull --ff-only` on the DGX (no
-  restart needed) and remove the `handoff-112` worktree.
+### 0. **Merge #494** (yours)
+- Code, docs and this handoff in one PR. CI is green.
 
-### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489 and #491)
+### 0b. **Deploy #494 on the DGX** (after the merge; 5 minutes)
+- No migration. Pull, sync, restart both services (the one-line deploy
+  under "Exact commands"), then remove the `from-me` worktree.
+- **Acceptance:** `/v1/version` reports `api_minor` 9 and the merge commit
+  as `build_hash`. A search with `{"filters": {"from_me": false}}` returns
+  no hit whose `from_me` is true. `{"query": "", "filters": {"from_me":
+  true}}` returns about 39 hits (the count on 2026-12-30). No WARNING or
+  ERROR in either journal after the restart.
+- **Then tell kastellan** (yours): it can raise its minimum `api_minor` to
+  9, pass the filter through, read the served field and drop its own
+  `/v1/accounts` request (hherb/kastellan PR 1149's workaround).
+
+### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489, #491 and #494)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
@@ -90,7 +126,7 @@ the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
   `backfill-nested-attachments` should store 0. The first re-reads some
   stored mail (369 of 8,498 messages on the DGX, 2 s), so allow it a minute
   there. A `too large to check` line is possible there and is not a fault.
-- **Acceptance:** `/v1/version` reports `api_minor` 8; `search-status` shows
+- **Acceptance:** `/v1/version` reports `api_minor` 9 (8 without #494); `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
   total`. Nothing was measured there.
@@ -121,6 +157,12 @@ the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
   looked at; check the traceback before assuming it is the same cause.
 
 ### 4. **Other candidates**
+- **#496** (a negated operator such as `-from_me:true` is free text;
+  decide whether to refuse or honour it).
+- **From #493, none filed:** an index for `from_me:true` if 76 ms on 40k
+  messages matters (`lower(btrim(from_addr, …))`, next free migration);
+  a Sent-folder check from `mailboxes.flags`; more than one address per
+  account.
 - **#485** (attached mails and nested `mixed` parts are stored empty; needs a
   decision on entry order, then a re-parse like #484's).
 - **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
@@ -130,8 +172,9 @@ the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
   waits for the same checkpoint the slow shard did** (up to 90 s). Drop them
   after the results are printed, in the background.
 - **Tell kastellan** (yours; carried): problem+json 400s on `/v1/search`,
-  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5 to 8
-  features (8: `has_attachment` skips embedded images, #365), #373 (`'` is
+  `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5 to 9
+  features (8: `has_attachment` skips embedded images, #365; 9: `from_me`,
+  #493, once #494 is deployed), #373 (`'` is
   literal), #378. After #486's backfill a message's `attachments` list grows
   at the end; existing indexes do not move.
 - **From #475** (none filed): the `-word` exclusion's array is computed once
@@ -165,15 +208,27 @@ the 8-shard run on the DGX from 2:16 to 0:47. Details are in CLAUDE.md and
 
 ## Rulings made this session
 
-Yours (session 112): raise the length limit to 1,000,000; add the limit on
-length times distinct words; deploy #491 on the DGX; remove its worktree and
-write this handoff.
+Yours (session 113): "me" is all accounts belonging to the same localmail
+user, i.e. the accounts the caller is granted.
 
-Mine (session 112): the product limit is 10^10, the old limits' own maximum
-(500,000 x 20,000). The closest DGX body inside the other limits is at
-8.6 x 10^9.
+Mine (session 113; say if you want any changed):
+- **#493 was the issue to build.** It was filed after the last handoff, and
+  the first three items of that handoff need the Mac or a browser.
+- **`/v1/changes` rows carry `from_me` too.** The issue names the search
+  hit, the `/v1/messages` row and the detail only.
+- **`from_me` is on every search hit by default**, as the issue asks, so a
+  default hit has one more key than before.
+- **A non-boolean `from_me` is refused, not coerced**, over HTTP and MCP.
+  `has_attachment` still accepts `"yes"`, as before.
+- **No index and no CLI flag.**
+- **The review was one independent reviewer agent**, not the `code-review`
+  skill: you had not asked for `/finalcheck`.
+- **#496 was filed, not fixed in #494**: it changes a 200 for `has:` too.
 
-Carried from sessions 110 and 111 (mine; say if you want any changed):
+Carried from session 112 (mine): the product limit for scanning an HTML
+body is 10^10.
+
+Carried from sessions 110 and 111 (mine):
 - A message whose mail cannot name a deciding part's type is left as stored,
   and a part with no blob row stays "of unknown size" (it counts).
 - The lock tests' scratch database is kept between runs
@@ -214,6 +269,24 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 In this list #477 is merged; on the Mac it is not deployed yet.
 
+00000000a. **A default search hit has one more key, `from_me`** (#494). A
+          client that refuses unknown keys in a hit would fail. The desktop
+          GUI ignores them; kastellan was not checked.
+00000000b. **`from_me:true` with no query text reads the whole archive**
+          when little of it is sent mail: 76 ms on the DGX (39 of 40,311
+          messages). The Mac, three times the size, was not measured.
+          `from_me:false`, the case kastellan needs, costs nothing
+          measurable.
+00000000c. **Only 39 DGX messages are from the user.** Why so few was not
+          looked into (the Sent folders may not be synced there). It does
+          not affect leaving sent mail out of a search.
+00000000d. **Mail sent under an alias is not marked**: an account has one
+          address. And the flag repeats the `From:` header, so forged mail
+          is marked.
+00000000e. **`localmail search --format json` now prints every account's
+          address** under `query.filters.my_addresses`. Operator-only.
+00000000f. **Each `/v1/messages` and `/v1/changes` page and each message
+          detail runs one more small query** (the accounts' addresses).
 0000000a. **`serve` parses a hostile mail's HTML without a bound when someone
           opens it** (carried from 108, needs your decision; not filed
           because the repository is public). #483 and #491 bounded the
@@ -377,15 +450,15 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5278 passed, 2 skipped (session 112, on #491, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
-# Faster (0:37 on the DGX with 12, on #491):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5397 passed, 2 skipped (session 113, on #494, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+# Faster (0:37 on the DGX with 12, on #491; 1:17 to 1:36 with 8 on #494, at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N). Never two on one. Drop the databases and their
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (178 files)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (179 files on #494)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 554 passed, 0 errors, 0 vulnerabilities (DGX, session 109)

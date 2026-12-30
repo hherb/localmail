@@ -498,6 +498,12 @@ class _CountingCursor:
         return getattr(self._inner, name)
 
 
+#: ``list_messages`` asks once per page whose addresses are "me", for each
+#: row's ``from_me`` (#493). The counts below are about row-fetching queries,
+#: so that one lookup is added to each rather than hidden.
+_ME_LOOKUPS = 1
+
+
 class _CountingConn:
     """Wraps a real psycopg connection and exposes ``execute_count`` via the
     shared counter. ``cursor()`` returns a _CountingCursor."""
@@ -536,7 +542,7 @@ def test_list_messages_runs_one_query_when_dated_page_is_full(db_conn) -> None:
     p2 = list_messages(counting, allowed_account_ids=[aid], limit=2,  # type: ignore[arg-type]
                        cursor=p1["next_cursor"])
     assert [int(m["message_id"]) for m in p2["messages"]] == [ids[2], ids[3]]
-    assert counting.execute_count[0] == 1, (
+    assert counting.execute_count[0] == 1 + _ME_LOOKUPS, (
         f"top-up branch fired unnecessarily: "
         f"expected 1 query, got {counting.execute_count[0]}"
     )
@@ -567,7 +573,7 @@ def test_list_messages_runs_two_queries_on_dated_to_null_transition(
     p2 = list_messages(counting, allowed_account_ids=[aid], limit=3,  # type: ignore[arg-type]
                        cursor=p1["next_cursor"])
     assert [int(m["message_id"]) for m in p2["messages"]] == [d2, n1, n0]
-    assert counting.execute_count[0] == 2, (
+    assert counting.execute_count[0] == 2 + _ME_LOOKUPS, (
         f"expected 2 queries (dated + NULL-tail top-up), "
         f"got {counting.execute_count[0]}"
     )
@@ -588,7 +594,7 @@ def test_list_messages_runs_one_query_for_initial_page(db_conn) -> None:
     counting = _CountingConn(db_conn)
     out = list_messages(counting, allowed_account_ids=[aid], limit=10)  # type: ignore[arg-type]
     assert len(out["messages"]) == 2
-    assert counting.execute_count[0] == 1, (
+    assert counting.execute_count[0] == 1 + _ME_LOOKUPS, (
         f"expected 1 query on initial page, got {counting.execute_count[0]}"
     )
 
@@ -616,7 +622,7 @@ def test_list_messages_runs_one_query_for_null_tail_cursor(db_conn) -> None:
     assert sorted(int(m["message_id"]) for m in p2["messages"]) == sorted(
         [nulls[0], nulls[1]]
     )
-    assert counting.execute_count[0] == 1, (
+    assert counting.execute_count[0] == 1 + _ME_LOOKUPS, (
         f"top-up fired on a NULL-tail cursor: "
         f"got {counting.execute_count[0]} queries"
     )

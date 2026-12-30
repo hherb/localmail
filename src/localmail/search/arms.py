@@ -30,6 +30,7 @@ from localmail.search.attachment_text_match import (
 from localmail.search.query import ParsedQuery, SearchFilters
 from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 from localmail.search.searcher import ArmHit
+from localmail.search.sender_identity import FROM_ME_SQL
 
 #: pgvector's own ceiling on ``hnsw.ef_search``; a larger ``SET`` raises.
 #: Deep paging doubles the arms' limit up to ``candidates_per_arm_max``, and
@@ -85,6 +86,15 @@ def _filter_sql(filters: SearchFilters) -> tuple[str, list[Any]]:
         parts.append(HAS_ATTACHMENT_SQL)
     if filters.has_attachment is False:
         parts.append(f"NOT {HAS_ATTACHMENT_SQL}")
+    if filters.from_me is not None:
+        # Raised, not skipped: a skipped filter is an unfiltered answer (#364).
+        if filters.my_addresses is None:
+            raise RuntimeError(
+                "from_me filter: my_addresses is unresolved; Searcher.search"
+                " resolves it from the caller's access list"
+            )
+        parts.append(FROM_ME_SQL if filters.from_me else f"NOT {FROM_ME_SQL}")
+        params.append(list(filters.my_addresses))
     if filters.folders:
         parts.append(
             "EXISTS (SELECT 1 FROM message_labels ml JOIN mailboxes mb ON mb.id = ml.mailbox_id"

@@ -24,7 +24,7 @@ from localmail.serve.app import create_app
 _FILLER = " ".join(f"word{i}" for i in range(400))
 _DEFAULT_HIT_KEYS = {
     "message_id", "account", "folder", "subject", "from", "to", "date",
-    "snippet_html", "has_attachments", "score", "matched_arms",
+    "snippet_html", "has_attachments", "from_me", "score", "matched_arms",
 }
 _ENVELOPE = {"results", "next_cursor", "total_estimate", "took_ms",
              "sort_applied", "rankable", "rewrite_skipped", "rewrite_status",

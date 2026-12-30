@@ -57,7 +57,14 @@ API_MAJOR = 1
 # attachment entries carry `embedded`. An older server answers 200 and counts
 # it, with no `embedded` key. The filter reaches MCP too, as does `embedded`
 # in `get_message`.
-API_MINOR = 8
+# 9: `from_me` (#493). Every search hit, `/v1/messages` row and message
+# detail says whether the sender's address is one of the caller's accounts',
+# and `filters.from_me` (query operator `from_me:true|false`) keeps one side.
+# It repeats the `From:` header and is not proof of who sent a message. An
+# older server refuses the filter with a 400, reads `from_me:` in `query` as
+# free text, and sends no such key. Reaches MCP too (`from_me` on `search`,
+# the key in every tool's rows).
+API_MINOR = 9
 
 logger = logging.getLogger("localmail.serve")
 

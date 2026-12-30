@@ -65,7 +65,7 @@ from localmail.search.searcher import (
 
 _SUPPORTED_FILTER_KEYS = frozenset({
     "from", "to", "subject", "after", "before", "has_attachment",
-    "attachment_name",
+    "attachment_name", "from_me",
     "account_ids", "folder_ids",
     "date_from", "date_to", "lang",
 })
@@ -120,7 +120,7 @@ def build_query_string(*, free_text: str, filters: dict[str, Any]) -> str:
     Raises `ValidationFailed` for a key that is not a filter
     (`filter_key_error`) and for a malformed value: dates must be YYYY-MM-DD,
     `lang` a non-empty code with no whitespace or quotes, ids strict digit
-    strings, `has_attachment` true, false or null, and a quoted value
+    strings, `has_attachment` and `from_me` true, false or null, and a quoted value
     non-empty once its quotes are stripped. Unknown keys and malformed values
     are refused rather than dropped (#364). An empty string for `from`, `to`,
     `subject` or a date, and an empty id list, is an absent filter; an empty
@@ -194,6 +194,17 @@ def _filter_tokens(filters: dict[str, Any]) -> list[str]:
     elif has_attachment is not None:
         raise ValidationFailed(
             f"has_attachment: expected true, false or null, got {has_attachment!r}"
+        )
+    # Identity, not truthiness: 1 and "true" are not booleans, and a filter
+    # read from a truthy non-boolean is one the caller never stated (#493).
+    from_me = filters.get("from_me")
+    if from_me is True:
+        out.append("from_me:true")
+    elif from_me is False:
+        out.append("from_me:false")
+    elif from_me is not None:
+        raise ValidationFailed(
+            f"from_me: expected true, false or null, got {from_me!r}"
         )
     return out
 
@@ -781,6 +792,7 @@ def _to_api_result(r: SearchResult) -> dict[str, Any]:
         "date": received.isoformat() if received else None,
         "snippet_html": r.snippet,
         "has_attachments": r.has_attachments,
+        "from_me": r.from_me,
         "score": r.score,
         "matched_arms": [r.matched_chunk_table],
     }

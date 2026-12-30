@@ -23,6 +23,7 @@ from localmail.mcp.server import _build_filters, build_mcp_server
 from localmail.search.searcher import Searcher
 from localmail.serve.app import create_app
 from localmail.serve.routes.version import API_MINOR
+from tests._search_response_fakes import empty_search_response
 
 #: The first ``api_minor`` whose server knows ``from_me``.
 _FROM_ME_API_MINOR = 9
@@ -268,7 +269,32 @@ def test_the_mcp_tool_tells_the_agent_what_the_flag_is_worth(db_dsn) -> None:
 
 
 @pytest.mark.parametrize("wanted", [True, False])
-def test_the_mcp_filter_reaches_run_search(wanted: bool) -> None:
+def test_the_mcp_search_tool_forwards_the_filter(db_dsn, monkeypatch, wanted) -> None:
+    """Through ``call_tool``, so the tool's own body is what is tested: an
+    argument it accepted and did not pass on would be a filter dropped with
+    a 200 (#364)."""
+    import localmail.mcp.server as server_mod
+
+    seen: dict = {}
+
+    def _recording_tool_search(**kwargs):
+        seen.update(kwargs)
+        return empty_search_response()
+
+    monkeypatch.setattr(server_mod.tools, "tool_search", _recording_tool_search)
+    monkeypatch.setattr(server_mod, "_current_user_id", lambda: 1)
+    pool = ConnectionPool(db_dsn, min_size=1, max_size=2, open=True)
+    try:
+        server = build_mcp_server(pool, searcher=object(),  # type: ignore[arg-type]
+                                  config=McpConfig(enabled=True))
+        asyncio.run(server.call_tool("search", {"from_me": wanted}))
+    finally:
+        pool.close()
+    assert seen["filters"] == {"from_me": wanted}
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_the_mcp_filter_keeps_false(wanted: bool) -> None:
     """``False`` is a filter, not an absent one."""
     filters = _build_filters(
         account_ids=None, folder_ids=None, date_from=None, date_to=None,

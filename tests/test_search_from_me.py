@@ -18,8 +18,10 @@ from localmail.config import SearchConfig
 from localmail.db import open_pool
 from localmail.search.arms import _filter_sql
 from localmail.search.embed_worker import run_embed_worker_once
+from localmail.search.pool_entry import PoolEntry
 from localmail.search.query import SearchFilters, parse_query
-from localmail.search.searcher import Searcher, SearchResult
+from localmail.search.searcher import Searcher, SearchResult, _my_addresses
+from tests._resolved_query import resolved
 
 #: key -> (account it is stored in, sender). ``mine`` and ``second`` are the
 #: caller's accounts, ``theirs`` another user's.
@@ -237,6 +239,28 @@ def test_the_filter_refuses_to_run_without_the_me_addresses(wanted) -> None:
     whose addresses are "me" must not get an unfiltered answer (#364)."""
     with pytest.raises(RuntimeError, match="my_addresses"):
         _filter_sql(SearchFilters(from_me=wanted))
+
+
+def test_unresolved_addresses_are_not_read_as_nobody() -> None:
+    """Read as an empty set, every hit would say ``from_me: false``, which
+    looks like an answer."""
+    with pytest.raises(RuntimeError, match="my_addresses is unresolved"):
+        _my_addresses(parse_query("invoice"))
+    assert _my_addresses(resolved(parse_query("invoice"), ("me@x",))) == ("me@x",)
+
+
+def test_growing_a_pool_whose_query_was_never_resolved_fails_loudly(archive) -> None:
+    """``grow_pool`` hydrates new rows from the cached query. A pool writer
+    that cached an unresolved one must fail there, not mark nothing."""
+    searcher, _, _ = archive
+    searcher._cache.put("tok-unresolved", PoolEntry(
+        parsed=parse_query("invoice"), hydrated=[], scores=[],
+        page_size=5, candidates_per_arm=2, rerank_pool_size=20,
+        user_id=1, sort="rank", sort_order="desc",
+        first_page=1, excluded_ids=frozenset(),
+    ))
+    with pytest.raises(RuntimeError, match="my_addresses is unresolved"):
+        searcher.grow_pool("tok-unresolved", 8, page=1, user_id=1)
 
 
 def test_the_filter_sql_takes_the_resolved_addresses() -> None:

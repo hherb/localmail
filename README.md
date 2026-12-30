@@ -856,6 +856,7 @@ older server would silently ignore or misread:
 | 6 | `filters.attachment_name` (DSL `attachment_name:`) and the `date_local` hit field |
 | 7 | The query's words match attachments' extracted text; `-word` excludes on it; a date-sorted hit found only through an attachment carries a snippet |
 | 8 | An image shown inside the HTML body (up to 1 MB) no longer counts as an attachment (`has_attachment`, `has:attachment`, a hit's `has_attachments`); attachment entries carry `embedded` |
+| 9 | `from_me` on every search hit, `/v1/messages` and `/v1/changes` row and message detail; `filters.from_me` (DSL `from_me:true`, `from_me:false`) |
 
 ### Giving another process access (API keys)
 
@@ -976,7 +977,9 @@ client-side.
 `/v1/changes` is the live-tail subscription (capped at 200 rows per
 call, with or without a `since` cursor). Clients use `/v1/messages`
 for initial mail-list load and history scroll, and `/v1/changes` for
-polling new arrivals.
+polling new arrivals. Each row of either carries `from_me` (`api_minor` ≥ 9):
+whether the sender's address is one of your accounts' addresses. It repeats
+the `From:` header; see "Mail the user sent" below.
 
 `GET /v1/messages/{id}` takes `headers=compact|full|list`. `compact` (the
 default) omits the `headers` key; `full` returns an object keyed by the header
@@ -1175,6 +1178,36 @@ counted, as does an unusually large HTML body (over 1,000,000 characters, 30,000
 tags or 20,000 distinct words, or a length times distinct words over
 10,000,000,000). Messages stored before the upgrade count as
 they did until `localmail backfill-embedded-attachments` has run.
+
+
+**Mail the user sent: `from_me`** (`api_minor` ≥ 9,
+[#493](https://github.com/hherb/localmail/issues/493)). Every search hit,
+every `/v1/messages` and `/v1/changes` row and the message detail carry
+`from_me`: `true` when the message's sender address is the address of one of
+your accounts, compared without regard to case and surrounding white space,
+and `false` otherwise (also for a message with no sender).
+`filters.from_me: false` leaves such mail out of a search ("which invoices
+did I *receive*?"), and `true` keeps only it; the query operator is
+`from_me:true` / `from_me:false`. A value that is not a JSON boolean is a
+400 naming `from_me` (`"true"` and `1` are not coerced), an operator value
+other than `true` or `false` is refused, and so is a filter that contradicts
+an operator in `query`.
+
+- **"Your accounts" are the accounts the calling user or API key is
+  granted.** Mail from one of your accounts to another is marked. An address
+  that belongs to an account you may not read is not, so the flag tells a
+  restricted key nothing about accounts it cannot see. `localmail search` on
+  the command line has no user and compares with every account.
+- **It repeats the `From:` header and is not proof.** Anyone can write your
+  address into that header, and such a message is marked as sent by you.
+  localmail stores no folder role, so it does not check that a message is in
+  a Sent folder. Mail sent under another address of the same mailbox (an
+  alias) is not marked: an account has one address.
+- **Cost:** `from_me:false` costs nothing measurable. `from_me:true` with no
+  query text walks the archive until it has a page, so where little mail is
+  sent mail it reads all of it: 76 ms on a 40,000-message archive of which
+  39 messages are from the user. There is no index for it.
+
 An apostrophe or unclosed quote in `query` (`O'Brien`, `don't`) no longer
 swallows the filters: they are composed ahead of the query text, so no quote
 in the text can reach a folder, date or attachment filter. Such a query used
@@ -1374,8 +1407,8 @@ Five read-only tools:
   Ranked by relevance, with equally relevant messages ordered newest first;
   `sort="date"` orders strictly by date instead. Filters are flat parameters
   (`account_ids`, `folder_ids`, `date_from`, `date_to`, `from_addr`, `to`,
-  `subject`, `attachment_name`, `has_attachment`, `lang`), plus `smart`; it
-  takes no `fields` or `snippet_chars`.
+  `subject`, `attachment_name`, `has_attachment`, `lang`, `from_me`), plus
+  `smart`; it takes no `fields` or `snippet_chars`.
 - `get_message` — one message's headers, body, and attachment list;
   `headers` is `compact` (default), `full` or `list` as on
   `GET /v1/messages/{id}`.
@@ -1684,7 +1717,9 @@ name),
 per-message by `lingua-language-detector`), `has:attachment` and
 `has:no-attachment` (an image of up to 1 MB embedded in the HTML body is not an attachment;
 any other `has:` value is refused — a 400 over HTTP and
-MCP, a usage error with exit 2 on the CLI). Each operator
+MCP, a usage error with exit 2 on the CLI), `from_me:true` and
+`from_me:false` (mail whose sender address is one of your accounts'
+addresses, or the rest; any other value is refused the same way). Each operator
 may appear multiple times where it makes sense (e.g. multiple `lang:`
 accumulate; `lang:en lang:de` matches either). Bodies shorter than
 `search.body_lang_min_text_chars` (default 20) and detections below

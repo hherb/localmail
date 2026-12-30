@@ -646,6 +646,11 @@ class SearchConfig(BaseModel):
     # --- evaluation / logging (Phase 5) ---
     log_queries: bool = False
 
+    @field_validator("fastembed_cache_dir", mode="after")
+    @classmethod
+    def _expand_cache_dir(cls, v: Path | None) -> Path | None:
+        return None if v is None else Path(os.path.expanduser(str(v))).resolve()
+
     @model_validator(mode="after")
     def _snippet_max_covers_the_default_width(self) -> SearchConfig:
         if self.snippet_max_chars < self.snippet_width_chars:

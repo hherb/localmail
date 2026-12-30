@@ -209,6 +209,15 @@ uv run localmail serve [--bind 127.0.0.1] [--port 8443] \
 
 Why each command behaves as it does, issue by issue: [docs/dev/commands.md](docs/dev/commands.md).
 
+## Tests: what every task needs
+
+- Tests run against the `localmail_test` database (`LOCALMAIL_TEST_DSN`), never the live `localmail` one.
+- One pytest session at a time per test database: check `pgrep -fl pytest` first. A second session
+  waits, then exits by name.
+- Prefix every `uv` command with `unset VIRTUAL_ENV &&`. On the DGX, work in a worktree with its own
+  venv: `~/src/localmail` there is the deployment tree.
+- Everything else about tests: [docs/dev/testing.md](docs/dev/testing.md).
+
 ## Subsystem notes: read the one you are about to change
 
 The rest of the developer narrative is under [docs/dev/](docs/dev/), one file per subsystem. Each

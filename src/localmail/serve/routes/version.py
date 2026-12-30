@@ -64,7 +64,12 @@ API_MAJOR = 1
 # older server refuses the filter with a 400, reads `from_me:` in `query` as
 # free text, and sends no such key. Reaches MCP too (`from_me` on `search`,
 # the key in every tool's rows).
-API_MINOR = 9
+# 10: leaving mail out by a text filter (#498): `filters.not_from`, `not_to`,
+# `not_subject`, `not_attachment_name` and `not_lang` (a string or a list), and
+# `-from:` and the like in `query`. An older server refuses the filters with a
+# 400, but reads `-from:alice` as free text that *requires* the word "alice",
+# with a 200. Reaches MCP too, under the same names.
+API_MINOR = 10
 
 logger = logging.getLogger("localmail.serve")
 

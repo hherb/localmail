@@ -19,7 +19,7 @@ import psycopg
 
 from localmail.config import SearchConfig
 from localmail.search.attachment_names import (
-    NAME_CONTAINS_SQL, NAMES_TSV_SQL, names_match_sql,
+    NAMES_TSV_SQL, names_match_sql,
 )
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
 from localmail.search.attachment_text_match import (
@@ -31,6 +31,9 @@ from localmail.search.query import ParsedQuery, SearchFilters
 from localmail.search.retrieval_plan import PREPARE_RETRIEVAL
 from localmail.search.searcher import ArmHit
 from localmail.search.sender_identity import FROM_ME_SQL
+from localmail.search.text_filters import (
+    FOLDERS_SQL, LANGUAGES_SQL, exclusion_sql, predicate_sql,
+)
 
 #: pgvector's own ceiling on ``hnsw.ef_search``; a larger ``SET`` raises.
 #: Deep paging doubles the arms' limit up to ``candidates_per_arm_max``, and
@@ -52,6 +55,12 @@ def _filter_sql(filters: SearchFilters) -> tuple[str, list[Any]]:
     """
     parts: list[str] = []
     params: list[Any] = []
+
+    def require(op: str, value: str) -> None:
+        sql, values = predicate_sql(op, value)
+        parts.append(sql)
+        params.extend(values)
+
     if filters.accounts:
         parts.append("m.account_id = ANY(%s)")
         params.append(filters.accounts)
@@ -59,23 +68,18 @@ def _filter_sql(filters: SearchFilters) -> tuple[str, list[Any]]:
         parts.append("m.account_id = ANY(%s)")
         params.append(filters.account_ids)
     # The date inclusivity (after >=, before <) and the substring ILIKE
-    # operators below are an agent-facing contract documented in the MCP
+    # operators (`text_filters`) are an agent-facing contract documented in the MCP
     # `search` tool's Field descriptions (mcp/server.py). Changing an operator
     # here means updating that prose — the coupling is pinned by
     # tests/test_mcp_filter_semantics.py.
     if filters.from_substr:
-        parts.append("(m.from_addr ILIKE %s OR m.from_name ILIKE %s)")
-        like = f"%{filters.from_substr}%"
-        params.extend([like, like])
+        require("from", filters.from_substr)
     if filters.to_substr:
-        parts.append("EXISTS (SELECT 1 FROM unnest(m.to_addrs) t WHERE t ILIKE %s)")
-        params.append(f"%{filters.to_substr}%")
+        require("to", filters.to_substr)
     if filters.subject_substr:
-        parts.append("m.subject ILIKE %s")
-        params.append(f"%{filters.subject_substr}%")
+        require("subject", filters.subject_substr)
     if filters.attachment_name_substr:
-        parts.append(NAME_CONTAINS_SQL)
-        params.append(filters.attachment_name_substr)
+        require("attachment_name", filters.attachment_name_substr)
     if filters.after:
         parts.append("m.date_sent >= %s")
         params.append(filters.after)
@@ -96,10 +100,7 @@ def _filter_sql(filters: SearchFilters) -> tuple[str, list[Any]]:
         parts.append(FROM_ME_SQL if filters.from_me else f"NOT {FROM_ME_SQL}")
         params.append(list(filters.my_addresses))
     if filters.folders:
-        parts.append(
-            "EXISTS (SELECT 1 FROM message_labels ml JOIN mailboxes mb ON mb.id = ml.mailbox_id"
-            " WHERE ml.message_id = m.id AND mb.name = ANY(%s))"
-        )
+        parts.append(FOLDERS_SQL)
         params.append(filters.folders)
     if filters.folder_ids:
         # No join to mailboxes needed — we have the PKs directly.
@@ -109,19 +110,14 @@ def _filter_sql(filters: SearchFilters) -> tuple[str, list[Any]]:
         )
         params.append(filters.folder_ids)
     if filters.label:
-        parts.append(
-            "EXISTS (SELECT 1 FROM message_labels ml JOIN mailboxes mb ON mb.id = ml.mailbox_id"
-            " WHERE ml.message_id = m.id AND mb.name ILIKE %s)"
-        )
-        params.append(filters.label)
+        require("label", filters.label)
     if filters.languages:
-        # `messages.body_lang` is populated per-message by language detection
-        # (migration 0015). NULL rows are excluded — lang filtering is opt-in.
-        # The leading `IS NOT NULL` matches the partial index predicate so
-        # the planner uses `messages_body_lang_idx` even on tables where the
-        # column is sparsely populated.
-        parts.append("m.body_lang IS NOT NULL AND m.body_lang = ANY(%s)")
+        # NULL rows are left out — lang filtering is opt-in.
+        parts.append(LANGUAGES_SQL)
         params.append(list(filters.languages))
+    clauses, values = exclusion_sql(filters.excluded)
+    parts.extend(clauses)
+    params.extend(values)
     if not parts:
         return "", []
     return " AND " + " AND ".join(parts), params

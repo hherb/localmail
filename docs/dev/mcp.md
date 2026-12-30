@@ -30,7 +30,8 @@ agents. Mounted into the existing `serve` FastAPI app at `/mcp` over
   to the token user's granted accounts).
   - `search(query="", sort=None|"rank"|"date", sort_order, limit, cursor,
     account_ids, folder_ids, date_from, date_to, from_addr, to, subject,
-    has_attachment, lang, from_me, smart)` — `query` optional and nullable (#364);
+    has_attachment, lang, from_me, not_from, not_to, not_subject,
+    not_attachment_name, not_lang, smart)` — `query` optional and nullable (#364);
     hybrid search; `smart=true` runs the Phase-4 LLM rewrite (page 1) and the
     response `rewrite_skipped` reflects whether it happened; page by re-calling
     with `next_cursor`; a cursor-expired error means re-run without a cursor.

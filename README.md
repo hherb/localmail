@@ -857,6 +857,7 @@ older server would silently ignore or misread:
 | 7 | The query's words match attachments' extracted text; `-word` excludes on it; a date-sorted hit found only through an attachment carries a snippet |
 | 8 | An image shown inside the HTML body (up to 1 MB) no longer counts as an attachment (`has_attachment`, `has:attachment`, a hit's `has_attachments`); attachment entries carry `embedded` |
 | 9 | `from_me` on every search hit, `/v1/messages` and `/v1/changes` row and message detail; `filters.from_me` (DSL `from_me:true`, `from_me:false`) |
+| 10 | Leaving mail out: `filters.not_from`, `not_to`, `not_subject`, `not_attachment_name`, `not_lang`, and `-from:`, `-label:` and the like in the query |
 
 ### Giving another process access (API keys)
 
@@ -1147,11 +1148,8 @@ naming the operator and, for `has:` and `from_me:`, the form to write
 (`from_me:false`, `has:no-attachment`). It used to be read as words, split
 at the colon: `-has:attachment` left out mail holding the word `has` and
 required the word `attachment`, with a 200
-([#496](https://github.com/hherb/localmail/issues/496)). `-` excludes words,
-not filters. In front of a text operator (`-from:alice`) it is still read
-that way: mail holding the word `from` is left out and the word `alice` is
-required. Write the sender filter without the dash; there is no "not from"
-filter. `lang` takes a list as well as a string (`["en", "de"]` matches
+([#496](https://github.com/hherb/localmail/issues/496)). In front of a text
+operator (`-from:alice`) a `-` leaves that mail out, see below. `lang` takes a list as well as a string (`["en", "de"]` matches
 either), and each member is held to the same rules; an empty list is refused, since it would match every language. A value of the wrong JSON type, or
 out of range (a number for `lang`, `"limit": 500`, a string for `fields`, a
 body that is not a JSON object), is a problem+json 400 too, its `detail` one
@@ -1190,6 +1188,33 @@ tags or 20,000 distinct words, or a length times distinct words over
 10,000,000,000). Messages stored before the upgrade count as
 they did until `localmail backfill-embedded-attachments` has run.
 
+
+**Leaving mail out** (`api_minor` ≥ 10,
+[#498](https://github.com/hherb/localmail/issues/498)). `filters.not_from`,
+`not_to`, `not_subject`, `not_attachment_name` and `not_lang` each take a
+string or a list of strings and leave out the mail the filter without `not_`
+would return for it:
+
+```json
+{"query": "invoice", "filters": {"not_from": ["noreply@", "newsletter"], "not_lang": "de"}}
+```
+
+- In the query text the same is a `-` in front of the operator:
+  `-from:newsletter`, `-to:`, `-subject:`, `-attachment_name:`, `-lang:`, and
+  also `-label:`, `-account:` and `-folder:Trash`, which have no structured
+  form. Quote a value with spaces: `-from:"Anna Schmidt"`.
+- Every exclusion applies, whether from the filters, the query or both, and
+  beside a positive filter on the same field (`from:acme -from:bob`). A query
+  holds at most 100; more is a 400.
+- What cannot be compared is kept: mail with no sender, no subject or no
+  detected language is not left out by `not_from`, `not_subject` or
+  `not_lang`.
+- `null` and an empty list exclude nothing. An empty string is a 400, and so
+  is `--from:alice` with two dashes.
+- An older server refuses the filters with a 400, but reads `-from:alice` in
+  the query as words, *requiring* the word "alice", with a 200. Check
+  `api_minor` before sending it.
+- To search for the literal text, quote the whole token: `"-from:alice"`.
 
 **Mail the user sent: `from_me`** (`api_minor` ≥ 9,
 [#493](https://github.com/hherb/localmail/issues/493)). Every search hit,
@@ -1426,7 +1451,8 @@ Five read-only tools:
   Ranked by relevance, with equally relevant messages ordered newest first;
   `sort="date"` orders strictly by date instead. Filters are flat parameters
   (`account_ids`, `folder_ids`, `date_from`, `date_to`, `from_addr`, `to`,
-  `subject`, `attachment_name`, `has_attachment`, `lang`, `from_me`), plus
+  `subject`, `attachment_name`, `has_attachment`, `lang`, `from_me`, and
+  `not_from`, `not_to`, `not_subject`, `not_attachment_name`, `not_lang`), plus
   `smart`; it takes no `fields` or `snippet_chars`.
 - `get_message` — one message's headers, body, and attachment list;
   `headers` is `compact` (default), `full` or `list` as on
@@ -1741,7 +1767,10 @@ MCP, a usage error with exit 2 on the CLI), `from_me:true` and
 addresses, or the rest; any other value is refused the same way). A `-` in
 front of `has:`, `from_me:`, `after:`, `before:`, `account_id:` or
 `folder_id:` is refused the same way too: write `from_me:false` or
-`has:no-attachment`, since `-` excludes words, not filters. Each operator
+`has:no-attachment`. A `-` in front of any other operator leaves that mail
+out: `-from:newsletter`, `-folder:Trash`, `-lang:de`; several all apply.
+On the command line a query that *starts* with a dash needs `--` before it:
+`localmail search -- "-from:newsletter invoice"`. Each operator
 may appear multiple times where it makes sense (e.g. multiple `lang:`
 accumulate; `lang:en lang:de` matches either). Bodies shorter than
 `search.body_lang_min_text_chars` (default 20) and detections below

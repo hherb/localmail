@@ -244,11 +244,18 @@ localmail search "that invoice grandma sent last spring" --smart</code></pre>
     (<code>from:anna has:attachment</code>) lists the matching mail newest
     first. A malformed operator value (<code>after:last-week</code>,
     <code>has:pdf</code>) is refused with a usage error rather than silently
-    ignored. So is a minus sign in front of <code>has:</code>,
-    <code>from_me:</code>, <code>after:</code>, <code>before:</code>,
-    <code>account_id:</code> or <code>folder_id:</code>: a minus sign
-    excludes a word, not a filter. Write <code>from_me:false</code> or
-    <code>has:no-attachment</code> instead.</p>
+    ignored.</p>
+
+    <p>A minus sign in front of an operator leaves that mail out:
+    <code>invoice -from:newsletter</code>, <code>-folder:Trash</code>,
+    <code>-lang:de</code>. You can use several; all of them apply. It works
+    for <code>from:</code>, <code>to:</code>, <code>subject:</code>,
+    <code>attachment_name:</code>, <code>label:</code>,
+    <code>account:</code>, <code>folder:</code> and <code>lang:</code>. The
+    other operators refuse it: write <code>from_me:false</code> or
+    <code>has:no-attachment</code> instead. If the query itself starts with a
+    minus sign, put <code>--</code> before it:
+    <code>localmail search -- "-from:newsletter invoice"</code>.</p>
 
     <p>The same filters are available as flags: <code>--from</code>,
     <code>--to</code>, <code>--subject</code>, <code>--after</code>,

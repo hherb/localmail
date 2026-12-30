@@ -38,6 +38,13 @@ class SearchFiltersModel(BaseModel):
     attachment_name: str | None = None
     after: str | None = None
     before: str | None = None
+    # Mail to leave out, one value or several (#498); `api.filter_values`
+    # maps each to its query operator.
+    not_from: str | list[str] | None = None
+    not_to: str | list[str] | None = None
+    not_subject: str | list[str] | None = None
+    not_attachment_name: str | list[str] | None = None
+    not_lang: str | list[str] | None = None
 
     # "allow", never "ignore": an unknown key has to reach `run_search`,
     # which refuses it by name. Ignored, a planner's `has_attachments` (the

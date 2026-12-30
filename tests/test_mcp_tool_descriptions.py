@@ -73,7 +73,8 @@ def test_search_filter_params_are_each_documented(tools_by_name):
     for pname in (
         "query", "sort", "limit", "cursor", "account_ids", "folder_ids",
         "date_from", "date_to", "from_addr", "to", "subject",
-        "has_attachment", "lang",
+        "has_attachment", "lang", "not_from", "not_to", "not_subject",
+        "not_attachment_name", "not_lang",
     ):
         assert (params[pname].get("description") or "").strip(), (
             f"search.{pname} is undocumented")

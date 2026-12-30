@@ -291,6 +291,11 @@ describe("quoted single words survive a rebuild (#421)", () => {
     ['"-acme" invoice', '"-acme" invoice'],
     ['-"acme" invoice', '-"acme" invoice'],
     ['"or"', '"or"'],
+    // `-from:` leaves mail out on the server (#498); it is no chip here.
+    ["invoice -from:alice", "invoice -from:alice"],
+    ['-from:"Anna Schmidt" invoice', '-from:"Anna Schmidt" invoice'],
+    // Wrapped for the apostrophe; the server reads both spellings alike.
+    ["-from:o'brien", `-"from:o'brien"`],
   ])("popover Apply keeps %s as %s", (query, expected) => {
     expect(extractDslFilters(query).freeText).toBe(expected);
   });

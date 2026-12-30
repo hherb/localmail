@@ -86,14 +86,6 @@ def test_a_quoted_phrase_that_starts_with_a_dash_stays_free_text() -> None:
     assert parsed.filters.from_me is None
 
 
-@pytest.mark.parametrize("query", [
-    "-from:alice", "-subject:invoice", "-label:work", "-lang:en",
-])
-def test_a_negated_text_operator_is_still_free_text(query: str) -> None:
-    """Not this issue's (#498): these are free text before and after."""
-    assert parse_query(query).free_text == query
-
-
 def test_an_excluded_word_that_is_an_operator_name_stays_a_word() -> None:
     """Without a colon it is not an operator, so the exclusion stands."""
     assert parse_query("meeting -after -has").free_text == "meeting -after -has"

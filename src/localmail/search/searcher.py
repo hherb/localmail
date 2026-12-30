@@ -793,19 +793,23 @@ class Searcher:
         """
         if self._lang_warning_emitted:
             return
-        if not parsed.filters.languages:
+        wanted = bool(parsed.filters.languages)
+        if not wanted and not any(e.op == "lang" for e in parsed.filters.excluded):
             return
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM messages WHERE body_lang IS NOT NULL LIMIT 1")
             if cur.fetchone() is None:
                 log.warning(
                     "search: `lang:` filter present but messages.body_lang is "
-                    "not populated for any row; query will return 0 hits. "
-                    "Run `localmail lang-backfill` to populate the column."
+                    "not populated for any row; %s. "
+                    "Run `localmail lang-backfill` to populate the column.",
+                    "query will return 0 hits" if wanted
+                    else "`-lang:` excludes nothing",
                 )
         self._lang_warning_emitted = True
 
     def _resolve_account_names(self, conn: psycopg.Connection, parsed: ParsedQuery) -> ParsedQuery:
+        self._warn_unknown_excluded_accounts(conn, parsed)
         if not parsed.filters.account_names:
             return parsed
         with conn.cursor() as cur:
@@ -825,6 +829,25 @@ class Searcher:
         # just logged. Same empty-list trap as the ACL clamp, same sentinel.
         ids = list(found.values()) or [_NO_ACCOUNT_SENTINEL]
         return replace(parsed, filters=replace(parsed.filters, accounts=ids))
+
+    def _warn_unknown_excluded_accounts(
+        self, conn: psycopg.Connection, parsed: ParsedQuery,
+    ) -> None:
+        """Say so when ``-account:NAME`` names no account (#498).
+
+        The filter needs no resolving; it compares names itself. But a typo
+        in it leaves the answer whole, which looks like success.
+        """
+        names = [e.value for e in parsed.filters.excluded if e.op == "account"]
+        if not names:
+            return
+        rows = conn.execute(
+            "SELECT name FROM accounts WHERE name = ANY(%s)", (names,)).fetchall()
+        unknown = sorted(set(names) - {str(row[0]) for row in rows})
+        if unknown:
+            log.warning(
+                "search: account name(s) %s do not exist; excluding nothing for"
+                " that filter", unknown)
 
     def _resolve_my_addresses(
         self, conn: psycopg.Connection, parsed: ParsedQuery,

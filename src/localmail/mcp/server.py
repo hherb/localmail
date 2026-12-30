@@ -68,11 +68,13 @@ def _build_filters(
     has_attachment: bool | None,
     lang: str | list[str] | None,
     from_me: bool | None,
+    **exclusions: str | list[str] | None,
 ) -> dict[str, Any]:
     """Compose the filter dict `tool_search` forwards to `run_search`.
 
     Keys align with `api.search._filter_tokens`; `from_addr` maps to the DSL
-    `from` key. None values are dropped so absent filters don't tokenize.
+    `from` key. `exclusions` are the `not_…` filters, already under their own
+    keys (#498). None values are dropped so absent filters don't tokenize.
     """
     raw: dict[str, Any] = {
         "account_ids": account_ids,
@@ -86,6 +88,7 @@ def _build_filters(
         "has_attachment": has_attachment,
         "lang": lang,
         "from_me": from_me,
+        **exclusions,
     }
     return {k: v for k, v in raw.items() if v is not None}
 
@@ -171,7 +174,8 @@ def build_mcp_server(
             "`has_attachment=true` for recent mail with attachments. "
             "Filter operators typed here (`from:`, `to:`, `subject:`, "
             "`after:`, `before:`) override the matching parameter below, so "
-            "set a constraint in one place, not both."))] = "",
+            "set a constraint in one place, not both. A `-` in front leaves "
+            "that mail out (`-from:newsletter`, `-folder:Trash`)."))] = "",
         sort: Annotated[SortMode | None, Field(description=(
             'Result ordering: "rank" (hybrid relevance — what an omitted '
             '`sort` resolves to whenever the query has text to rank, with '
@@ -258,6 +262,30 @@ def build_mcp_server(
             "accounts you may read. It repeats the From: header, which "
             "anyone can write, so it is not proof of who sent a message."))]
             = None,
+        not_from: Annotated[str | list[str] | None, Field(description=(
+            "Leave out mail `from_addr` would match for this value; a list "
+            "leaves out mail matching any of them. Mail with no sender is "
+            "kept. Same as `-from:` in `query`, and added to it."))]
+            = None,
+        not_to: Annotated[str | list[str] | None, Field(description=(
+            "Leave out mail `to` would match for this value, or for any "
+            "value of a list. Same as `-to:` in `query`, and added to it."))]
+            = None,
+        not_subject: Annotated[str | list[str] | None, Field(description=(
+            "Leave out mail `subject` would match for this value, or for any "
+            "value of a list. Mail with no subject is kept. Same as "
+            "`-subject:` in `query`, and added to it."))]
+            = None,
+        not_attachment_name: Annotated[str | list[str] | None, Field(description=(
+            "Leave out mail `attachment_name` would match for this value, or "
+            "for any value of a list. Mail without attachments is kept. Same "
+            "as `-attachment_name:` in `query`, and added to it."))]
+            = None,
+        not_lang: Annotated[str | list[str] | None, Field(description=(
+            "Leave out mail detected as this language (ISO 639-1), or as any "
+            "of a list. Mail whose language was not detected is kept. Same "
+            "as `-lang:` in `query`, and added to it."))]
+            = None,
         smart: Annotated[bool, Field(description=(
             "Opt into an LLM query rewrite of the free-text query before "
             "searching (page 1 only): a richer vector query, synonym expansion "
@@ -330,6 +358,11 @@ def build_mcp_server(
             has_attachment=has_attachment,
             lang=lang,
             from_me=from_me,
+            not_from=not_from,
+            not_to=not_to,
+            not_subject=not_subject,
+            not_attachment_name=not_attachment_name,
+            not_lang=not_lang,
         )
         try:
             return tools.tool_search(

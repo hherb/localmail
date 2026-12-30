@@ -266,7 +266,7 @@ CLAUDE.md says when to read this file.
       rides the most idle connection in the run and dies silently with its
       backend — and `db_conn` discharges it before every `TRUNCATE`. The
       harnesses did not, while holding it across the longest work in the tree
-      (a ~250 MB model download, a ~100 s docling init, a 100k-row seed) with
+      (a ~1.2 GB model download, a ~100 s docling init, a 100k-row seed) with
       destructive statements at the far end. Two halves now: `harness_db_lock`
       verifies **on the way out**, raising `SessionLockLost`, which cannot
       undo a truncate that already raced but turns "this run's numbers are

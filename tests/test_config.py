@@ -273,6 +273,16 @@ def test_search_config_overrides_via_dict():
     assert cfg.bm25_field_boosts["subject"] == 5.0
 
 
+def test_fastembed_cache_dir_expands_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/Users/example")
+    cfg = SearchConfig.model_validate({"fastembed_cache_dir": "~/.cache/fastembed"})
+    assert cfg.fastembed_cache_dir == Path("/Users/example/.cache/fastembed")
+
+
+def test_fastembed_cache_dir_may_be_none() -> None:
+    assert SearchConfig(fastembed_cache_dir=None).fastembed_cache_dir is None
+
+
 def test_search_config_phase2_defaults() -> None:
     """Verify all Phase 2 SearchConfig fields exist and carry the correct defaults."""
     cfg = SearchConfig()

@@ -1,25 +1,19 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 114: #494 deployed on the DGX; #496 and
-> #498, a dash in front of a search operator).** `main` is **`43d3f00`**
-> (#497, the from_me notes put back into `docs/dev/`). **PR #499 is open**,
-> on `fix/496-negated-fixed-shape-operator`: both changes, their docs and
-> this handoff. `/finalcheck` reviewed it; the fixes are `1c1b56a`.
+> **Status as of 2026-12-30 (session 115: the Mac deployed; #501, `~` in two
+> path settings).** `main` is **`2906c47`** (#499 merged). **PR #501 is
+> open**, on `fix/fastembed-cache-dir-tilde`, with this handoff.
 >
-> **The DGX runs `39a9857`** (`api_minor` 9), which holds #494 and #495.
-> #497 is docs only. **#499 is not deployed anywhere.** **The Mac runs none
-> of the December work**: it still needs #476, #477, #478, #481, #483, #486,
-> #489, #491, #494 and now #499 together, and it is not reachable from the
-> DGX.
+> **The Mac runs `2906c47`** (`api_minor` 10, migration 0040), so it holds
+> all of the December work. **The DGX was not checked this session** (its SSH
+> refused the Mac's login); it was last reported on `39a9857` (`api_minor` 9).
 >
-> **Open issues: 24** (#498 and #500 are new; #496 and #498 close when #499
-> merges, #500 stays open).
+> **Open issues: 22.**
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
-> **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
-> re-checked). Fix (yours, needs a browser): `localmail oauth-login
-> hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
+> **`hherb-dmc` syncs again on the Mac** (seen 2026-12-30), so the expired
+> refresh token carried in earlier handoffs is settled.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing). On the DGX,
@@ -39,7 +33,28 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Tauri 2 + Svelte 5 GUI** under `gui/`.
 - **kastellan** consumes `/v1` over REST with an API key.
 
-## What we shipped this session
+## What we shipped this session (115)
+
+### The Mac deployed (`2906c47`, 19:39 AEDT)
+
+- Code only: 0 pending migrations, no dependency change. A `pg_dump` was
+  taken first. No message was lost; every worker came back.
+- `backfill-embedded-attachments` changed 13 messages; a dry run then says 0.
+- `[search] fastembed_cache_dir` is now set there, as a full path. It was
+  unset, and part of the model cache had vanished from the temp directory.
+
+### PR #501 (open, not merged): `~` in two path settings
+
+- `[search] fastembed_cache_dir` and `[serve] runtime_dir` expand `~`. The
+  README example for the first has always used one, and got a directory
+  literally named `~` under the working directory.
+- The optional reranker now uses `fastembed_cache_dir` too.
+- The docs give the model's real size (about 1.2 GB) and default location.
+- No migration, no dependency change. A host whose config has a full path, or
+  none, sees no change unless it enables the reranker: that model downloads
+  once more, into the configured directory.
+
+## What we shipped in session 114
 
 ### PR #499 (open, not merged): #496 and #498, a dash in front of an operator
 
@@ -105,10 +120,14 @@ into `docs/dev/`.
 
 ## What's next
 
-### 0. **Merge #499** (yours)
-- Code, docs and this handoff in one PR. Check that CI is green first.
+### 0. **Merge #501** (yours)
+- Code, docs and this handoff in one PR. Check that CI is green first. Then
+  `git worktree remove ../localmail-fastembed-tilde` on the Mac.
 
-### 0b. **Deploy #499 on the DGX** (after the merge; 5 minutes)
+### 0b. **Deploy #499 and #501 on the DGX** (after the merge; 5 minutes)
+- **First** `grep -E 'fastembed_cache_dir|runtime_dir'
+  ~/.config/localmail/config.toml`. If a value starts with `~`, follow
+  README's "Upgrading with a `~` in this setting" before restarting.
 - No migration. Pull, sync, restart both services (the one-line deploy
   under "Exact commands"), then
   `git worktree remove ~/src/localmail-wt/negated-ops`.
@@ -124,22 +143,7 @@ into `docs/dev/`.
   an older server reads `-from:alice` as requiring the word. A query with
   `-has:`, `-from_me:`, `-after:` and so on is a 400 from then on.
 
-### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489, #491, #494 and #499)
-- **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
-  its vector index under an exclusive lock. `launchctl bootout` (or stop)
-  `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
-  this one), `init-db`, start the daemon, restart serve, then
-  `backfill-embedded-attachments` (#365's issue counted 3,356 of 16,819 with
-  no other attachment, before the 1 MB limit; a very different number needs
-  explaining) and `backfill-nested-attachments` (expect roughly three times
-  the DGX's 7,122 parts on 2,122 messages, and 8 minutes). Dry-run each
-  first and run them in that order. The first can be re-run afterwards and
-  should then change 0 (#489; before it, a re-run was wrong, #487). A second
-  `backfill-nested-attachments` should store 0. The first re-reads some
-  stored mail (369 of 8,498 messages on the DGX, 2 s), so allow it a minute
-  there. A `too large to check` line is possible there and is not a fault.
-- **Acceptance:** `/v1/version` reports `api_minor` 10; `search-status` shows
-  `attachment_texts_unchunked` falling to 0.
+### 1. **What is left on the Mac after the deploy**
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
   total`. Nothing was measured there.
 - **OCR probe:** `uv run --extra extraction python
@@ -149,9 +153,9 @@ into `docs/dev/`.
   fixture).
 - **Check the Mac's Node before `npm test`:** jsdom 31 needs Node 22.22.2+,
   24.15+ or 26+ (`node --version`). `npm ci` first; the lock changed.
-- **Was mail lost to the renumbering bug #481 fixed?** `grep "uidvalidity
-  changed"` in the Mac's daemon logs. The DGX journal has none. For a folder it
-  names, set `mailboxes.uidnext` to 1 with the daemon stopped and sync.
+- **Sent mail `from_me` misses** (needs your decision): 80 messages of
+  `hherb-dmc` and 8,473 of `List-subscriptions`, nearly all of the latter
+  from one address that is not the account's stored one. `horst-gmail`: 0.
 
 ### 2. **Look at the embedded-images toggle in the running GUI** (Mac, 5 minutes)
 - Open a mail with a logo in its body and a real attachment (step 10 of the
@@ -162,11 +166,12 @@ into `docs/dev/`.
   button. Against the DGX, a newsletter that used to show broken images
   shows them.
 
-### 3. **Re-authorise `hherb-dmc`** (yours, browser; carried)
-- **Acceptance:** no new `crashed for hherb-dmc` in `daemon.err.log` after
-  the kickstart; its `max(date_received)` moves past 2026-11-03.
-- `horst-gmail` also logs ~30 poll crashes a day there since 2026-11-22. Not
-  looked at; check the traceback before assuming it is the same cause.
+### 3. **`horst-gmail` poll crashes on the Mac** (carried, not looked at)
+- It logged ~30 poll crashes a day from 2026-11-22; three since the 27
+  December restart. Check the traceback before assuming a cause.
+- `hherb-dmc` needs no re-authorising: it syncs again.
+- `uidvalidity changed` never appears in the Mac's daemon log, so the
+  renumbering bug #481 fixed did not strike there.
 
 ### 4. **Other candidates**
 - **From #498, none filed:** excluding by folder *id* (`-folder_id:` is
@@ -293,7 +298,7 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 ## Open decisions & risks
 
-In this list #477 is merged; on the Mac it is not deployed yet.
+In this list #477 is merged and deployed on both hosts.
 
 000000000a. **#499 changes the answer to existing queries.** `-has:…` and
           the like become errors, and `-from:…` now excludes. Whether
@@ -311,12 +316,9 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 00000000b. **`from_me:true` with no query text reads the whole archive
           when nothing matches**: 55 ms on the DGX. With your sent mail
           marked it takes 3.5 ms. The Mac was not measured.
-00000000c. **On the Mac, run the Sent-folder check after the deploy**
-          (under "Exact commands"). `hherb-dmc` and the other accounts
-          there were never compared with the mail they send. A non-zero
-          count means that account sends under an address other than its
-          stored one, and the fix is then the stored address, or support
-          for several addresses per account.
+00000000c. **The Sent-folder check on the Mac found unmarked mail**
+          (item 1). The fix is the account's stored address, or support for
+          several addresses per account.
 00000000d. **Mail sent under an alias is not marked**: an account has one
           address, and only Gmail's own spellings (dots, `+suffix`,
           `googlemail.com`) are folded. And the flag repeats the `From:`
@@ -343,9 +345,8 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 0000000d. **A nameless part is stored as `attachment`**, so after #486's
           backfill 313 more DGX messages match the one-word query
           `attachment` through the file-name index (184 did before).
-0000000e. **On the Mac, do not re-run `backfill-embedded-attachments`
-          before #489 is deployed there** (#487). It arrives with the rest
-          in item 1. On the DGX the command is safe again.
+0000000e. **`backfill-embedded-attachments` is safe to re-run on both hosts**
+          (#489 is deployed on both).
 0000000e2. **A hostile mail can still hold up the thread storing it for
           about 8 s** (#491), and a sender can send many. Other threads keep
           running. Before #491 it was the same, only recorded wrongly.
@@ -521,5 +522,4 @@ cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -
 ```
 
 The latest migration on `main` is **`0040_attachment_chunks_fts.sql`**; the
-next free slot is `0041_*.sql`. On the Mac `0040` is still to come: use the
-stop-first order in "What's next" 1, not the one-line deploy above.
+next free slot is `0041_*.sql`. Both hosts have `0040`.

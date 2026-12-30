@@ -50,6 +50,11 @@ def test_runtime_dir_defaults_empty() -> None:
     assert ServeConfig().runtime_dir == ""
 
 
+def test_runtime_dir_expands_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/Users/example")
+    assert ServeConfig(runtime_dir="~/run").runtime_dir == "/Users/example/run"
+
+
 def test_runtime_dir_is_kept() -> None:
     cfg = ServeConfig(runtime_dir="/run/localmail")
     assert cfg.runtime_dir == "/run/localmail"

@@ -1462,7 +1462,7 @@ synthetic multilingual corpus, runs the embed worker, and reports recall@K +
 MRR@K per language. Phase-1 gates: recall@20 >= 80% and MRR@20 >= 0.5 for
 de/en/es/ja. Norwegian is reported but not gated. Requires the fastembed model
 `google/embeddinggemma-300m` to be in the local fastembed cache (downloaded
-on first invocation, ~250 MB).
+on first invocation, ~1.2 GB).
 
 **RRF sweep harness**: `tests/acceptance/run_rrf_k_sweep.py` (added for #35)
 seeds the chosen corpus + drains the workers exactly once, then re-runs the

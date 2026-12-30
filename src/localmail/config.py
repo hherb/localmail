@@ -275,6 +275,13 @@ class ServeConfig(BaseModel):
     # explicitly to pin the socket location (e.g. `/run/localmail`).
     runtime_dir: str = ""
 
+    @field_validator("runtime_dir")
+    @classmethod
+    def _expand_runtime_dir(cls, v: str) -> str:
+        # Not resolved: a Unix socket path has a short length limit, and
+        # resolving can lengthen it (macOS: /tmp -> /private/tmp).
+        return os.path.expanduser(v)
+
     @field_validator("session_signing_key", "state_signing_key")
     @classmethod
     def _validate_signing_key(cls, v: str) -> str:
@@ -645,6 +652,11 @@ class SearchConfig(BaseModel):
 
     # --- evaluation / logging (Phase 5) ---
     log_queries: bool = False
+
+    @field_validator("fastembed_cache_dir", mode="after")
+    @classmethod
+    def _expand_cache_dir(cls, v: Path | None) -> Path | None:
+        return None if v is None else Path(os.path.expanduser(str(v))).resolve()
 
     @model_validator(mode="after")
     def _snippet_max_covers_the_default_width(self) -> SearchConfig:

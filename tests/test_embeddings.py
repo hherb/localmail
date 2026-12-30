@@ -3,12 +3,16 @@
 
 """Unit tests for EmbeddingBackend protocol + FastEmbedBackend wrapper.
 
-The actual fastembed model load is slow + heavy (~250 MB); we test the
+The actual fastembed model load is slow + heavy (~1.2 GB); we test the
 wrapper behaviour with a stub model and gate the real-model smoke test
 under pytest.mark.slow.
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +21,7 @@ from localmail.search.embeddings import (
     EmbeddingBackend,
     EmbeddingConfigError,
     FastEmbedBackend,
+    _build_fastembed_inner,
     _resolve_model_path,
 )
 
@@ -112,6 +117,18 @@ def test_fastembed_backend_raises_when_query_embed_missing():
     with pytest.raises(EmbeddingConfigError) as exc:
         FastEmbedBackend(cfg=SearchConfig(), inner=_NoQueryEmbedInner())
     assert "query_embed" in str(exc.value)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_fastembed_cache_dir_reaches_fastembed(
+    configured: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "fastembed", SimpleNamespace(
+        TextEmbedding=lambda **kw: seen.update(kw)))
+    _build_fastembed_inner(
+        SearchConfig(fastembed_cache_dir=tmp_path if configured else None))
+    assert seen["cache_dir"] == (str(tmp_path.resolve()) if configured else None)
 
 
 @pytest.mark.slow

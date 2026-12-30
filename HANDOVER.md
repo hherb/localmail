@@ -178,9 +178,9 @@ print('Sample vec[:5]:', [round(x, 4) for x in v[:5]])
 ```
 
 Expected output: `Dim: 768`. The model files (ONNX + tokenizer + config)
-land under `~/.cache/fastembed/` (or `SearchConfig.fastembed_cache_dir`
-if set). First run downloads ~250–600 MB depending on which quantization
-variant fastembed pulls; subsequent runs are instant.
+land under `fastembed_cache/` in the system temp directory (or
+`SearchConfig.fastembed_cache_dir` if set). First run downloads ~1.2 GB;
+subsequent runs are instant.
 
 **Note on EmbeddingGemma weights and the Gemma Terms of Use.** The
 weights are distributed under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).

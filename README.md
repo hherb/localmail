@@ -1646,10 +1646,11 @@ from the CLI, from Python, or via the GUI / HTTPS API.
 # Apply migrations (creates message_chunks, attachment_text tables, indexes).
 uv run localmail init-db
 
-# Backfill message-body embeddings. First run downloads ~250 MB of model
-# weights to ~/.cache/fastembed/ (one-time). This also drains the
-# `messages.body_lang` queue via `lingua-language-detector` once embedding
-# finishes, so `lang:` filters work without a second command.
+# Backfill message-body embeddings. First run downloads ~1.2 GB of model
+# weights into the system temp directory, unless you set a persistent model
+# cache first (see "Set a persistent model cache" below). This also drains
+# the `messages.body_lang` queue via `lingua-language-detector` once
+# embedding finishes, so `lang:` filters work without a second command.
 uv run localmail embed-backfill
 
 # (Optional) Run only the body_lang pass — useful when chunks/embeddings
@@ -1941,7 +1942,14 @@ service exits, say), the partially-written cache leaves a snapshot symlink
 pointing at a blob that does not exist. Every subsequent start dies with
 `onnxruntime … NO_SUCHFILE: Load model … model.onnx failed`, i.e. a restart
 loop that never converges. A cache directory outside `/tmp` avoids both the
-re-download and the loop.
+re-download and the loop. The optional reranker's model goes there too.
+
+**Upgrading with a `~` in this setting:** localmail before 2027 did not
+expand it, so the model sits in a directory literally named `~`, under
+whichever directory localmail was started from. Stop localmail and move
+`./~/.cache/fastembed` from there to `~/.cache/fastembed`, or the next start
+downloads the model again. To remove the leftover, type `rm -r ./~`:
+`rm -r ~` deletes your home directory.
 
 ### Tuning
 

@@ -5,10 +5,18 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from localmail.config import SearchConfig
-from localmail.search.reranker import FastEmbedReranker, Reranker
+from localmail.search.reranker import (
+    FastEmbedReranker,
+    Reranker,
+    _build_fastembed_inner,
+)
 
 
 class _StubInner:
@@ -89,3 +97,16 @@ def test_safe_rerank_passes_through_on_success():
 
     scores = _safe_rerank(_OkReranker(), "q", ["a", "b", "c"], fallback=[0.0, 0.0, 0.0])
     assert scores == [0.1, 0.2, 0.3]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_fastembed_cache_dir_reaches_the_reranker(
+    configured: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+    fake = SimpleNamespace(TextCrossEncoder=lambda **kw: seen.update(kw))
+    for name in ("fastembed", "fastembed.rerank", "fastembed.rerank.cross_encoder"):
+        monkeypatch.setitem(sys.modules, name, fake)
+    _build_fastembed_inner(
+        SearchConfig(fastembed_cache_dir=tmp_path if configured else None))
+    assert seen["cache_dir"] == (str(tmp_path.resolve()) if configured else None)

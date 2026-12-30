@@ -45,6 +45,7 @@ class _AccountIn(BaseModel):
     folder_allow: list[str] | None = None
     folder_deny: list[str] | None = None
     folder_deny_flags: list[str] | None = None
+    other_addresses: list[str] | None = None
 
 
 class _AccountPatch(BaseModel):
@@ -56,6 +57,7 @@ class _AccountPatch(BaseModel):
     folder_allow: list[str] | None = None
     folder_deny: list[str] | None = None
     folder_deny_flags: list[str] | None = None
+    other_addresses: list[str] | None = None
     sync_enabled: bool | None = None
 
 
@@ -87,6 +89,7 @@ def _account_dict(a: svc.Account) -> dict:
         'folder_allow': a.folder_allow,
         'folder_deny': a.folder_deny,
         'folder_deny_flags': a.folder_deny_flags,
+        'other_addresses': a.other_addresses,
         'sync_enabled': a.sync_enabled,
         'created_at': a.created_at.isoformat(),
         'updated_at': a.updated_at.isoformat(),
@@ -128,6 +131,7 @@ def create_account(
                 folder_allow=body.folder_allow,
                 folder_deny=body.folder_deny,
                 folder_deny_flags=body.folder_deny_flags,
+                other_addresses=body.other_addresses,
             )
         except svc.AccountFieldError as e:
             raise HTTPException(status_code=400, detail=str(e))

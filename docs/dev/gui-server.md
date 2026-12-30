@@ -4311,8 +4311,16 @@ for the full design.
     - **The check that would have caught it** is one query: messages in a
       `\Sent`-flagged mailbox (`mailboxes.flags`) that the rule does not
       mark, per account. 0 on the DGX now. Run it after a deploy on any
-      host; a non-zero count means an account sends under an address other
-      than its stored one (an alias), which the rule cannot know.
+      host; a non-zero count means an account sends under an address that is
+      not listed on it.
+    - **An account lists its other addresses in `accounts.other_addresses`**
+      (migration 0041, `api_minor` 11). The Mac's first check found 8,553
+      sent messages unmarked, nearly all from one alias. `email_address`
+      could not be changed to match: it is the IMAP login
+      (`imap_client.open_connection`). `fetch_my_addresses` is the only
+      reader, so the filter, the flag and the access rule needed no change.
+      The field is in the web form and the admin API, not in the TOML seed or
+      the desktop client, whose partial PATCH leaves it alone.
     - The local part is everything before the **last** `@`, so a quoted
       local part holding one stays whole. The domain pattern uses `[.]`
       and is anchored; `gmailxcom` and `gmail.com.au` are not Gmail. Both

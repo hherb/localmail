@@ -858,6 +858,7 @@ older server would silently ignore or misread:
 | 8 | An image shown inside the HTML body (up to 1 MB) no longer counts as an attachment (`has_attachment`, `has:attachment`, a hit's `has_attachments`); attachment entries carry `embedded` |
 | 9 | `from_me` on every search hit, `/v1/messages` and `/v1/changes` row and message detail; `filters.from_me` (DSL `from_me:true`, `from_me:false`) |
 | 10 | Leaving mail out: `filters.not_from`, `not_to`, `not_subject`, `not_attachment_name`, `not_lang`, and `-from:`, `-label:` and the like in the query |
+| 11 | `from_me` also counts the other addresses listed on an account; `other_addresses` on the admin account detail, create and patch bodies |
 
 ### Giving another process access (API keys)
 
@@ -1229,7 +1230,7 @@ would return for it:
 **Mail the user sent: `from_me`** (`api_minor` ≥ 9,
 [#493](https://github.com/hherb/localmail/issues/493)). Every search hit,
 every `/v1/messages` and `/v1/changes` row and the message detail carry
-`from_me`: `true` when the message's sender address is the address of one of
+`from_me`: `true` when the message's sender address is an address of one of
 your accounts, compared without regard to case and surrounding spaces, tabs
 and line breaks,
 and `false` otherwise (also for a message with no sender). A Gmail address
@@ -1251,16 +1252,20 @@ an operator in `query`.
   the command line has no user and compares with every account.
 - **It repeats the `From:` header and is not proof.** Anyone can write your
   address into that header, and such a message is marked as sent by you.
-  It does not check that a message is in a Sent folder. Mail sent under another address of the same mailbox (an
-  alias) is not marked: an account has one address.
+  It does not check that a message is in a Sent folder.
+- **If you also send from other addresses** (an alias, an old address), list
+  them on the account: `/admin` → Accounts → the account → "Other addresses
+  you send from" (`api_minor` ≥ 11; `other_addresses` in the admin API). They
+  count for old mail at once, and for everyone granted the account. Do not
+  change the account's email for this: it is also the IMAP login.
 - **Cost:** on a 40,000-message archive of which 3,508 messages are from
   the user, a date-ordered page takes 0.6 ms unfiltered, 1.3 ms with
   `from_me:false` and 3.5 ms with `from_me:true`. `from_me:true` with no
   query text walks the archive until it has a page, so with no such mail at
   all it reads everything: 55 ms there. There is no index for it.
 - **Check it after an upgrade:** every message in a Sent folder should be
-  marked. If an account's are not, its stored address is not the one it
-  sends under.
+  marked. If an account's are not, it sends under an address that is not
+  listed on it.
 
 An apostrophe or unclosed quote in `query` (`O'Brien`, `don't`) no longer
 swallows the filters: they are composed ahead of the query text, so no quote
@@ -1775,7 +1780,7 @@ per-message by `lingua-language-detector`), `has:attachment` and
 any other `has:` value is refused — a 400 over HTTP and
 MCP, a usage error with exit 2 on the CLI), `from_me:true` and
 `from_me:false` (mail whose sender address is one of your accounts'
-addresses, or the rest; any other value is refused the same way). A `-` in
+addresses, the other addresses listed on them included, or the rest; any other value is refused the same way). A `-` in
 front of `has:`, `from_me:`, `after:`, `before:`, `account_id:` or
 `folder_id:` is refused the same way too: write `from_me:false` or
 `has:no-attachment`. A `-` in front of any other operator leaves that mail

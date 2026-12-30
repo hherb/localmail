@@ -61,6 +61,7 @@ def _blank_form_values() -> dict:
         "name": "", "email_address": "", "auth_method": "password",
         "oauth_provider": "", "imap_host": "", "imap_port": "",
         "folder_allow": "", "folder_deny": "", "deny_flags_checked": set(),
+        "other_addresses": "",
         "sync_enabled": True,
     }
 
@@ -99,6 +100,7 @@ def _rerender_form_error(
     values = {k: raw.get(k, "") for k in (
         "name", "email_address", "auth_method", "oauth_provider",
         "imap_host", "imap_port", "folder_allow", "folder_deny",
+        "other_addresses",
     )}
     values["deny_flags_checked"] = set(deny)
     ctx = _form_context(

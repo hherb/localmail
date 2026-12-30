@@ -263,7 +263,7 @@ def build_mcp_server(
         from_me: Annotated[StrictBool | None, Field(description=(
             "True for only mail the user sent, False for only mail from "
             "others; omit to match either. A message counts as sent by the "
-            "user when its sender address is the address of one of the "
+            "user when its sender address is an address of one of the "
             "accounts you may read. It repeats the From: header, which "
             "anyone can write, so it is not proof of who sent a message."))]
             = None,
@@ -326,7 +326,7 @@ def build_mcp_server(
         at all, which `sort_applied` cannot: a `sort="date"` you asked for
         and a `date` imposed on a textless query are the same value there.
         Use `rankable` if you tell a user why the ordering is what it is.
-        Each hit's `from_me` says whether its sender address is the address
+        Each hit's `from_me` says whether its sender address is an address
         of one of the accounts you may read, i.e. mail the user sent; pass
         `from_me=false` to leave such mail out ("what did I receive?") or
         `from_me=true` to see only it. It repeats the From: header.

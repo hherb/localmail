@@ -49,6 +49,7 @@ def test_form_to_create_kwargs_password():
         "auth_method": "password", "imap_host": "imap.fastmail.com",
         "imap_port": "993", "oauth_provider": "",
         "folder_allow": "INBOX", "folder_deny": "", "deny_flags": [r"\Trash"],
+        "other_addresses": "old@fastmail.com\r\n",
     }
     kw = af.form_to_create_kwargs(form, deny_flags_selected=[r"\Trash"])
     assert kw == {
@@ -57,6 +58,7 @@ def test_form_to_create_kwargs_password():
         "imap_port": 993, "oauth_provider": None,
         "folder_allow": ["INBOX"], "folder_deny": None,
         "folder_deny_flags": [r"\Trash"],
+        "other_addresses": ["old@fastmail.com"],
     }
 
 
@@ -118,3 +120,10 @@ def test_field_errors_from_unknown_falls_back_to_form_level():
     err = AccountFieldError("some unmapped failure")
     fe = af.field_errors_from(err)
     assert fe == {"_form": "some unmapped failure"}
+
+
+def test_other_addresses_error_renders_beside_its_own_field():
+    """The offending text is quoted in the message and may hold another
+    field's name."""
+    err = AccountFieldError("other_addresses: 'name' must contain '@'")
+    assert set(af.field_errors_from(err)) == {"other_addresses"}

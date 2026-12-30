@@ -237,7 +237,7 @@ localmail search "that invoice grandma sent last spring" --smart</code></pre>
       <tr><td><code>lang:</code></td>      <td><code>lang:en</code></td>                   <td>ISO 639-1. Repeatable; <code>lang:en lang:de</code> matches either. Needs language detection to have run.</td></tr>
       <tr><td><code>has:attachment</code></td><td><code>has:attachment</code></td>         <td>Only messages with attachments. An image shown inside the message body, such as a logo, does not count unless it is larger than 1 MB (usually a photo).</td></tr>
       <tr><td><code>has:no-attachment</code></td><td><code>has:no-attachment</code></td>   <td>Only messages without attachments. Any other <code>has:</code> value is an error.</td></tr>
-      <tr><td><code>from_me:true</code></td><td><code>from_me:true</code></td>           <td>Only mail you sent: the sender's address is the address of one of the accounts. It repeats the <code>From:</code> header, which anyone can write.</td></tr>
+      <tr><td><code>from_me:true</code></td><td><code>from_me:true</code></td>           <td>Only mail you sent: the sender's address is an address of one of the accounts, <a href="../setup/accounts.html#other-addresses">other addresses you send from</a> included. It repeats the <code>From:</code> header, which anyone can write.</td></tr>
       <tr><td><code>from_me:false</code></td><td><code>from_me:false</code></td>         <td>Only mail from others. Any other <code>from_me:</code> value is an error.</td></tr>
     </table>
 

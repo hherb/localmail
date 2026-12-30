@@ -30,8 +30,10 @@ have a host). Migration `0036_api_keys.sql` extended `api_tokens` with
 *is* the credential kind), dropped `NOT NULL` from `api_tokens.expires_at`
 under the `api_tokens_only_keys_are_immortal` CHECK, added the partial unique
 index `api_tokens_one_key_per_service_user`, and extended `api_users` with
-`is_service` (default FALSE — an API key's principal, never a person). Dedup
-model:
+`is_service` (default FALSE — an API key's principal, never a person).
+Migration `0041_accounts_other_addresses.sql` added `accounts.other_addresses`
+(a JSON array, by CHECK; NULL = none), the addresses besides `email_address`
+that count as the owner's for `from_me`. Dedup model:
 
 - **Messages — per-account, by `Message-Id`**: same Message-Id in INBOX + 3
   Gmail labels produces one `messages` row + four `message_labels` rows. The

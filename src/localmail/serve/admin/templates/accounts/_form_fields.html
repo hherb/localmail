@@ -15,6 +15,11 @@
     {% if field_errors.email_address %}<span class="field-error">{{ field_errors.email_address }}</span>{% endif %}
   </label>
 
+  <label>Other addresses you send from (one per line, optional)
+    <textarea name="other_addresses" rows="2">{{ values.other_addresses }}</textarea>
+    {% if field_errors.other_addresses %}<span class="field-error">{{ field_errors.other_addresses }}</span>{% endif %}
+  </label>
+
   <label>Auth method
     <select name="auth_method" data-auth-select>
       {% for m in ["password", "oauth2", "archive"] %}

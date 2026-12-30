@@ -69,7 +69,10 @@ API_MAJOR = 1
 # `-from:` and the like in `query`. An older server refuses the filters with a
 # 400, but reads `-from:alice` as free text that *requires* the word "alice",
 # with a 200. Reaches MCP too, under the same names.
-API_MINOR = 10
+# 11: an account can list other addresses its owner sends from, and `from_me`
+# counts them. `other_addresses` is on the admin account detail, create and
+# patch bodies; an older server ignores it there with a 200.
+API_MINOR = 11
 
 logger = logging.getLogger("localmail.serve")
 

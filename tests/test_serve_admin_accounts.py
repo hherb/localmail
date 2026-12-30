@@ -450,3 +450,31 @@ def test_unauthenticated_request_redirects(client_no_auth):
     r = client_no_auth.get("/v1/admin/accounts")
     # require_admin_session raises _AdminRedirect → 303 to /admin/login.
     assert r.status_code in (303, 401, 403)
+
+
+# ---------- other addresses ----------
+
+def test_other_addresses_round_trip_and_survive_an_unrelated_patch(admin_client):
+    create = admin_client.post(
+        "/v1/admin/accounts",
+        json={
+            "name": "aliased", "email_address": "a@b.test",
+            "auth_method": "password", "imap_host": "h", "imap_port": 993,
+            "other_addresses": ["old@b.test"],
+        },
+        headers={"X-CSRF-Token": admin_client.csrf_for("/v1/admin/accounts")},
+    )
+    assert create.status_code == 201, create.text
+    assert create.json()["other_addresses"] == ["old@b.test"]
+    path = f"/v1/admin/accounts/{create.json()['id']}"
+
+    def _patch(body: dict) -> dict:
+        r = admin_client.patch(path, json=body, headers={
+            "X-CSRF-Token": admin_client.csrf_for(path, "PATCH")})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    # A client that does not know the field (the desktop app) keeps it.
+    assert _patch({"folder_deny": ["Spam"]})["other_addresses"] == ["old@b.test"]
+    assert _patch({"other_addresses": ["new@b.test"]})["other_addresses"] == [
+        "new@b.test"]

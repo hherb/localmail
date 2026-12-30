@@ -58,6 +58,7 @@ class Account:
     sync_enabled: bool
     created_at: datetime
     updated_at: datetime
+    other_addresses: list[str] | None = None
 
 
 # Selected column NAMES must match the Account dataclass field names — both
@@ -69,7 +70,7 @@ _SELECT_FULL = """
     SELECT id, name, email_address, auth_method, oauth_provider,
            imap_host, imap_port,
            folder_allow, folder_deny, folder_deny_flags,
-           sync_enabled, created_at, updated_at
+           sync_enabled, created_at, updated_at, other_addresses
       FROM accounts
 """
 
@@ -150,6 +151,13 @@ def _validate_email(email_address: str) -> None:
         raise AccountFieldError("email_address must contain '@'")
 
 
+def _validate_other_addresses(addresses: list[str] | None) -> None:
+    for address in addresses or []:
+        if '@' not in address:
+            raise AccountFieldError(
+                f"other_addresses: {address!r} must contain '@'")
+
+
 def _validate_combo(*, auth_method: str, imap_host: str | None,
                     imap_port: int | None,
                     oauth_provider: str | None) -> None:
@@ -205,6 +213,7 @@ def create_account(
     folder_allow: list[str] | None,
     folder_deny: list[str] | None,
     folder_deny_flags: list[str] | None,
+    other_addresses: list[str] | None = None,
 ) -> Account:
     """Insert a new account row and return it."""
     _validate_create_fields(
@@ -212,13 +221,15 @@ def create_account(
         imap_host=imap_host, imap_port=imap_port,
         oauth_provider=oauth_provider,
     )
+    _validate_other_addresses(other_addresses)
     with conn.cursor() as cur:
         try:
             cur.execute(
                 "INSERT INTO accounts (name, email_address, auth_method, "
                 "  oauth_provider, imap_host, imap_port, "
-                "  folder_allow, folder_deny, folder_deny_flags, config) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb) "
+                "  folder_allow, folder_deny, folder_deny_flags, "
+                "  other_addresses, config) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb) "
                 "RETURNING id",
                 (
                     name, email_address, auth_method, oauth_provider,
@@ -226,6 +237,7 @@ def create_account(
                     Jsonb(folder_allow) if folder_allow is not None else None,
                     Jsonb(folder_deny) if folder_deny is not None else None,
                     Jsonb(folder_deny_flags) if folder_deny_flags is not None else None,
+                    Jsonb(other_addresses) if other_addresses is not None else None,
                 ),
             )
         except psycopg.errors.UniqueViolation as e:
@@ -240,7 +252,7 @@ _UPDATABLE = {
     'email_address', 'auth_method', 'oauth_provider',
     'imap_host', 'imap_port',
     'folder_allow', 'folder_deny', 'folder_deny_flags',
-    'sync_enabled',
+    'other_addresses', 'sync_enabled',
 }
 
 
@@ -256,6 +268,9 @@ def update_account(conn: psycopg.Connection, account_id: int,
     current = get_account(conn, account_id)
     if 'email_address' in fields:
         _validate_email(cast('str', fields['email_address']))
+    if 'other_addresses' in fields:
+        _validate_other_addresses(
+            cast('list[str] | None', fields['other_addresses']))
     _validate_combo(
         auth_method=cast('str', fields.get('auth_method', current.auth_method)),
         imap_host=cast('str | None', fields.get('imap_host', current.imap_host)),
@@ -267,7 +282,8 @@ def update_account(conn: psycopg.Connection, account_id: int,
     set_sql_parts: list[str] = []
     values: list[object] = []
     for key, val in fields.items():
-        if key in ('folder_allow', 'folder_deny', 'folder_deny_flags'):
+        if key in ('folder_allow', 'folder_deny', 'folder_deny_flags',
+                   'other_addresses'):
             set_sql_parts.append(f"{key} = %s")
             values.append(Jsonb(val) if val is not None else None)
         else:

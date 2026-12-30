@@ -496,3 +496,23 @@ def test_nonadmin_cannot_reach_accounts(nonadmin_client):
     r = nonadmin_client.get("/admin/accounts")
     assert r.status_code in (302, 303)
     assert "/admin/login" in r.headers["location"]
+
+
+def test_other_addresses_save_prefill_and_survive_an_error(admin_client, db_conn):
+    data = {
+        "name": "aliased", "email_address": "a@b.test", "auth_method": "password",
+        "imap_host": "h", "imap_port": "993", "oauth_provider": "",
+        "folder_allow": "", "folder_deny": "",
+        "other_addresses": "old@b.test\r\n\r\n older@b.test ",
+    }
+    headers = _csrf_header(admin_client, "/admin/accounts")
+    bad = admin_client.post(
+        "/admin/accounts", headers=headers,
+        data={**data, "other_addresses": "old@b.test\nnonsense"})
+    assert bad.status_code == 400
+    assert "old@b.test\nnonsense</textarea>" in bad.text
+    assert "must contain" in bad.text
+    ok = admin_client.post("/admin/accounts", headers=headers, data=data)
+    assert ok.status_code == 200, ok.text
+    page = admin_client.get(ok.headers["HX-Redirect"]).text
+    assert "old@b.test\nolder@b.test</textarea>" in page

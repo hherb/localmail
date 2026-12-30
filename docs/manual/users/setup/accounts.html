@@ -494,6 +494,15 @@ auth_method = "password"</code></pre>
     <p>Use double backslashes inside TOML strings — the IMAP flag literally
     starts with <code>\</code>, and TOML treats <code>\</code> as an escape.</p>
 
+    <h2 id="other-addresses">Other addresses you send from</h2>
+    <p>localmail marks the mail you sent (<code>from_me</code>) by comparing
+    its sender with your accounts' addresses. If you also send from an alias
+    or used to send from an older address, open the account in the
+    <code>/admin</code> pages and list those addresses, one per line, under
+    <em>Other addresses you send from</em>. Mail already in the archive is
+    recognised at once. Leave the account's own email as it is: localmail
+    logs in to the mail server with it.</p>
+
     <h2>Test, then run a full sync</h2>
     <p>For each account you added, do a small sync first to confirm
     everything works:</p>

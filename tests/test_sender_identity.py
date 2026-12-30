@@ -14,6 +14,7 @@ import inspect
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from localmail.search.sender_identity import (
     FROM_ME_SQL,
@@ -125,6 +126,42 @@ def test_two_accounts_with_one_address_give_it_once(db_conn) -> None:
     _account(db_conn, "archive", "ME@example.org")
     assert fetch_my_addresses(db_conn, allowed_account_ids=None) == (
         "me@example.org",)
+
+
+def _other_addresses(conn: psycopg.Connection, account_id: int,
+                     addresses: list[str | None]) -> None:
+    conn.execute("UPDATE accounts SET other_addresses = %s WHERE id = %s",
+                 (Jsonb(addresses), account_id))
+
+
+def test_an_accounts_other_addresses_are_mine_too(db_conn) -> None:
+    mine = _account(db_conn, "mine", "me@example.org")
+    _other_addresses(db_conn, mine, [" Old@Example.net ", "a.lias+x@gmail.com"])
+    assert fetch_my_addresses(db_conn, allowed_account_ids=[mine]) == (
+        "alias@gmail.com", "me@example.org", "old@example.net")
+
+
+def test_other_addresses_of_an_account_i_may_not_see_stay_hidden(db_conn) -> None:
+    mine = _account(db_conn, "mine", "me@example.org")
+    theirs = _account(db_conn, "theirs", "them@example.org")
+    _other_addresses(db_conn, theirs, ["old-them@example.org"])
+    assert fetch_my_addresses(db_conn, allowed_account_ids=[mine]) == (
+        "me@example.org",)
+
+
+def test_a_blank_or_null_other_address_is_nobody(db_conn) -> None:
+    mine = _account(db_conn, "mine", "me@example.org")
+    _other_addresses(db_conn, mine, ["  ", None])
+    assert fetch_my_addresses(db_conn, allowed_account_ids=[mine]) == (
+        "me@example.org",)
+
+
+def test_other_addresses_must_be_a_list(db_conn) -> None:
+    """A scalar would make every from_me lookup fail, not just this account's."""
+    mine = _account(db_conn, "mine", "me@example.org")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db_conn.execute("UPDATE accounts SET other_addresses = %s WHERE id = %s",
+                        (Jsonb("old@example.net"), mine))
 
 
 def test_a_blank_account_address_is_nobody(db_conn) -> None:

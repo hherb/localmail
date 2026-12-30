@@ -1,8 +1,9 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 115: the Mac deployed; #501, `~` in two
-> path settings).** `main` is **`2906c47`** (#499 merged). **PR #501 is
-> open**, on `fix/fastembed-cache-dir-tilde`, with this handoff.
+> **Status as of 2026-12-30 (session 115: the Mac deployed; #501 merged;
+> other sender addresses).** `main` is **`4446b92`** (#501 merged). **A PR
+> from `feat/account-extra-sender-addresses` is open**, with this handoff. It
+> brings migration `0041` and `api_minor` 11.
 >
 > **The Mac runs `2906c47`** (`api_minor` 10, migration 0040), so it holds
 > all of the December work. **The DGX was not checked this session** (its SSH
@@ -43,7 +44,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - `[search] fastembed_cache_dir` is now set there, as a full path. It was
   unset, and part of the model cache had vanished from the temp directory.
 
-### PR #501 (open, not merged): `~` in two path settings
+### PR #501 (merged as `4446b92`, not deployed anywhere): `~` in two path settings
 
 - `[search] fastembed_cache_dir` and `[serve] runtime_dir` expand `~`. The
   README example for the first has always used one, and got a directory
@@ -53,6 +54,15 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - No migration, no dependency change. A host whose config has a full path, or
   none, sees no change unless it enables the reranker: that model downloads
   once more, into the configured directory.
+
+### The open PR: other addresses an account sends from
+
+- `accounts.other_addresses` (migration `0041`), counted by `from_me`. Edited
+  in `/admin` and the admin API. Asked for by the operator after the
+  Sent-folder check on the Mac.
+- Simulated read-only on the Mac's archive with the seven addresses the check
+  found: 0 sent messages stay unmarked in every account.
+- Not in the TOML seed or the desktop client's account form.
 
 ## What we shipped in session 114
 
@@ -120,19 +130,26 @@ into `docs/dev/`.
 
 ## What's next
 
-### 0. **Merge #501** (yours)
-- Code, docs and this handoff in one PR. Check that CI is green first. Then
-  `git worktree remove ../localmail-fastembed-tilde` on the Mac.
+### 0. **Merge the open PR** (yours)
+- Code, migration, docs and this handoff in one PR. Check CI first. Then
+  `git worktree remove ../localmail-extra-senders` on the Mac.
 
-### 0b. **Deploy #499 and #501 on the DGX** (after the merge; 5 minutes)
+### 0a. **Deploy it on the Mac**
+- Pull, `localmail init-db` **before** the restarts (the new code reads the
+  new column in every search), restart both agents. `0041` adds one empty
+  column; it takes no time.
+- Then list the addresses under each account in `/admin` and run the
+  Sent-folder check. **Acceptance:** 0 unmarked everywhere; `api_minor` 11.
+
+### 0b. **Deploy #499, #501 and the open PR on the DGX** (after the merge; 5 minutes)
 - **First** `grep -E 'fastembed_cache_dir|runtime_dir'
   ~/.config/localmail/config.toml`. If a value starts with `~`, follow
   README's "Upgrading with a `~` in this setting" before restarting.
-- No migration. Pull, sync, restart both services (the one-line deploy
+- One migration, `0041`. Pull, sync, `init-db`, restart both services (the one-line deploy
   under "Exact commands"), then
   `git worktree remove ~/src/localmail-wt/negated-ops`.
 - **Acceptance:** `/v1/version` shows the merge commit as `build_hash` and
-  `api_minor` 10. `localmail search 'invoice -from_me:true'` exits 2 and
+  `api_minor` 11. `localmail search 'invoice -from_me:true'` exits 2 and
   names `from_me:false`. `localmail search -- '-from:gmail'` returns no hit
   whose sender holds "gmail". No WARNING or ERROR in either journal after
   the restart.
@@ -153,9 +170,8 @@ into `docs/dev/`.
   fixture).
 - **Check the Mac's Node before `npm test`:** jsdom 31 needs Node 22.22.2+,
   24.15+ or 26+ (`node --version`). `npm ci` first; the lock changed.
-- **Sent mail `from_me` misses** (needs your decision): 80 messages of
-  `hherb-dmc` and 8,473 of `List-subscriptions`, nearly all of the latter
-  from one address that is not the account's stored one. `horst-gmail`: 0.
+- **Sent mail `from_me` misses:** 80 messages of `hherb-dmc` and 8,473 of
+  `List-subscriptions`. Settled by item 0a.
 
 ### 2. **Look at the embedded-images toggle in the running GUI** (Mac, 5 minutes)
 - Open a mail with a logo in its body and a real attachment (step 10 of the
@@ -203,7 +219,7 @@ into `docs/dev/`.
   `tests/_attachment_corpus.py` is 511 lines.
 
 ### 5. **Carried**
-- **Migrations:** the next free slot is `0041`. #318 and #320 take the next
+- **Migrations:** the next free slot is `0042`. #318 and #320 take the next
   free one.
 - **#414 watchdog:** waits for a stack dump (SIGUSR1 works on the DGX).
 - **#459:** harness-lock DSN residual (helpers, rebinding).
@@ -319,8 +335,8 @@ In this list #477 is merged and deployed on both hosts.
 00000000c. **The Sent-folder check on the Mac found unmarked mail**
           (item 1). The fix is the account's stored address, or support for
           several addresses per account.
-00000000d. **Mail sent under an alias is not marked**: an account has one
-          address, and only Gmail's own spellings (dots, `+suffix`,
+00000000d. **Mail sent under an address not listed on the account is not
+          marked** (`other_addresses`, since `0041`), and only Gmail's own spellings (dots, `+suffix`,
           `googlemail.com`) are folded. And the flag repeats the `From:`
           header, so forged mail is marked.
 00000000e. **`localmail search --format json` now prints every account's
@@ -521,5 +537,6 @@ cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 pass
 cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings   # 162 (DGX, session 109)
 ```
 
-The latest migration on `main` is **`0040_attachment_chunks_fts.sql`**; the
-next free slot is `0041_*.sql`. Both hosts have `0040`.
+The latest migration, with the open PR, is
+**`0041_accounts_other_addresses.sql`**; the next free slot is `0042_*.sql`.
+Both hosts have `0040`.

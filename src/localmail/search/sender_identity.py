@@ -3,8 +3,9 @@
 
 """The one rule for "the user sent this message" (#493).
 
-A message is *from me* when its sender address equals the address of one of
-the caller's accounts, compared without regard to case and surrounding white
+A message is *from me* when its sender address equals an address of one of
+the caller's accounts (its ``email_address``, which is also the IMAP login,
+or one of its ``other_addresses``), compared without regard to case and surrounding white
 space, and for Gmail without regard to the spellings Gmail itself treats as
 one mailbox (``address_key_sql``). It repeats the ``From:`` header and proves nothing: a message that
 claims one of those addresses as its sender is marked too.
@@ -80,17 +81,20 @@ def address_key_sql(column: str) -> str:
 #: statements alike.
 SENDER_KEY_SQL = address_key_sql("m.from_addr")
 
-_ACCOUNT_KEY_SQL = address_key_sql("a.email_address")
+_ACCOUNT_KEY_SQL = address_key_sql("a.address")
 
 #: True iff ``m``'s sender is one of the addresses in its one parameter, a
 #: list of keys from ``fetch_my_addresses``. Never NULL (a message with no
 #: sender is not from me), so ``NOT`` of it is the exact complement.
 FROM_ME_SQL = f"COALESCE({SENDER_KEY_SQL} = ANY(%s), FALSE)"
 
-# A blank address is nobody's: the column has no CHECK, and a blank key would
-# make every message with a blank sender "mine".
+# A blank address is nobody's: neither column has a CHECK against one, and a
+# blank key would make every message with a blank sender "mine".
 _MY_ADDRESSES_SQL = (
-    f"SELECT DISTINCT {_ACCOUNT_KEY_SQL} FROM accounts a"  # noqa: S608
+    f"SELECT DISTINCT {_ACCOUNT_KEY_SQL} FROM ("  # noqa: S608
+    "SELECT id, email_address AS address FROM accounts"
+    " UNION ALL"
+    " SELECT id, jsonb_array_elements_text(other_addresses) FROM accounts) a"
     f" WHERE {_ACCOUNT_KEY_SQL} <> ''"
 )
 _GRANTED_ONLY_SQL = " AND a.id = ANY(%s)"

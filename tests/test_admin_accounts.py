@@ -457,3 +457,33 @@ def test_probe_connection_archive_still_refused(db_conn):
     )
     with pytest.raises(svc.AccountFieldError):
         svc.probe_connection(db_conn, acct.id)
+
+
+# --- other addresses this person sends from -----------------------------------
+
+def _live(conn, **kw):
+    return create_account(
+        conn, name='mine', email_address='me@example.org',
+        auth_method='password', imap_host='h', imap_port=993,
+        oauth_provider=None, folder_allow=None, folder_deny=None,
+        folder_deny_flags=None, **kw)
+
+
+def test_other_addresses_are_stored_updated_and_cleared(db_conn):
+    acct = _live(db_conn, other_addresses=['old@example.net'])
+    assert acct.other_addresses == ['old@example.net']
+    acct = update_account(db_conn, acct.id, other_addresses=['a@b.c', 'd@e.f'])
+    assert acct.other_addresses == ['a@b.c', 'd@e.f']
+    assert update_account(db_conn, acct.id, imap_host='h2').other_addresses == [
+        'a@b.c', 'd@e.f']
+    assert update_account(
+        db_conn, acct.id, other_addresses=None).other_addresses is None
+
+
+@pytest.mark.parametrize('bad', ['', '   ', 'example.net'])
+def test_an_other_address_that_is_no_address_is_refused(db_conn, bad):
+    with pytest.raises(AccountFieldError, match='other_addresses'):
+        _live(db_conn, other_addresses=['ok@example.net', bad])
+    acct = _live(db_conn)
+    with pytest.raises(AccountFieldError, match='other_addresses'):
+        update_account(db_conn, acct.id, other_addresses=[bad])

@@ -293,7 +293,7 @@ in the subsystem's file, not here.
   and the violation passes silently, so annotate every new DB helper.
 - New SQL goes in a new numbered migration file. **Never edit a migration
   that has been applied anywhere** — add the next-numbered file instead.
-  Latest is `0040_attachment_chunks_fts.sql`; next free slot `0041_*.sql`.
+  Latest is `0041_accounts_other_addresses.sql`; next free slot `0042_*.sql`.
   (2B.4 and 2B.5 added no migration — the supervisor, routes, CLI, and admin
   panel are stateless and reuse `0023_daemon_heartbeats.sql` +
   `0024_daemon_commands.sql`.)

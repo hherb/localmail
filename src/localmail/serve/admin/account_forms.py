@@ -69,6 +69,7 @@ def form_to_create_kwargs(form: dict, *, deny_flags_selected: list[str]) -> dict
         "folder_allow": parse_lines(form.get("folder_allow", "")),
         "folder_deny": parse_lines(form.get("folder_deny", "")),
         "folder_deny_flags": parse_deny_flags(deny_flags_selected),
+        "other_addresses": parse_lines(form.get("other_addresses", "")),
     }
 
 
@@ -95,6 +96,7 @@ def account_to_form_values(account: Account) -> dict:
         "folder_allow": "\n".join(account.folder_allow or []),
         "folder_deny": "\n".join(account.folder_deny or []),
         "deny_flags_checked": set(account.folder_deny_flags or []),
+        "other_addresses": "\n".join(account.other_addresses or []),
         "sync_enabled": account.sync_enabled,
     }
 
@@ -102,6 +104,8 @@ def account_to_form_values(account: Account) -> dict:
 # Substring → field-name map for surfacing a service AccountFieldError beside
 # the offending input. Order matters: first match wins.
 _FIELD_HINTS: tuple[tuple[str, str], ...] = (
+    # First: its message quotes the input, which may hold any other needle.
+    ("other_addresses", "other_addresses"),
     ("imap_port", "imap_port"),
     ("imap_host", "imap_host"),
     ("email_address", "email_address"),

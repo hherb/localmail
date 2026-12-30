@@ -4309,9 +4309,9 @@ for the full design.
   - **`localmail search --format json` now prints `my_addresses`** (every
     account's address, the CLI having no user) and `from_me` under
     `query.filters`: it prints the parsed query as a whole. Operator-only.
-  - **`-from_me:true` is free text, not `from_me:false`**, like
-    `-has:attachment`: a negated operator is not an operator. That is
-    #496, which stays open.
+  - **`-from_me:true` is refused, not read as `from_me:false`** (#496; see
+    the entry after #378's above). Before that it was free text, like
+    `-has:attachment`.
   - **39 mutations, each caught** (three needed a new test: unresolved
     addresses read as nobody, the MCP tool's lax boolean, and the regex's
     dot). **A mutation run whose database is gone reports every mutation as

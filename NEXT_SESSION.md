@@ -1,29 +1,31 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 113: #493, the `from_me` field and
-> filter).** `main` is **`849152e`** (#492, the session 112 handoff). **PR
-> #494 is open**, on `feat/493-from-me`: the feature, its docs and this
-> handoff. Its last code commit is `360a2d3`.
+> **Status as of 2026-12-30 (session 114: #494 deployed on the DGX, and
+> #496, negated operators).** `main` is **`43d3f00`** (#497, the from_me notes
+> put back into `docs/dev/`). **PR #499 is open**, on
+> `fix/496-negated-fixed-shape-operator`: the change, its docs and this
+> handoff. Its last commit before the handoff is `b2be8e2`.
 >
-> **The DGX runs `c9484cc`** (`api_minor` 8). Its tree is at `849152e`, which
-> differs in docs only, so nothing was restarted. **#494 is not deployed
-> anywhere.** **The Mac runs none of the December work**: it still needs
-> #476, #477, #478, #481, #483, #486, #489, #491 and now #494 together, and
-> it is not reachable from the DGX.
+> **The DGX runs `39a9857`** (`api_minor` 9), which holds #494 and #495.
+> #497 is docs only. **#499 is not deployed anywhere.** **The Mac runs none
+> of the December work**: it still needs #476, #477, #478, #481, #483, #486,
+> #489, #491, #494 and now #499 together, and it is not reachable from the
+> DGX.
 >
-> **Open issues: 23** (#493 closes when #494 merges; #496 is new).
+> **Open issues: 23** (#496 closes when #499 merges; #498 is new).
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
-> reason recorded in CLAUDE.md's December round.
+> reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
 > **`hherb-dmc`'s Gmail refresh token is expired on the Mac** (carried, not
 > re-checked). Fix (yours, needs a browser): `localmail oauth-login
 > hherb-dmc`, then `launchctl kickstart -k gui/$(id -u)/com.localmail.daemon`.
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing), and `~/src/localmail-wt/from-me`
-> on the DGX (this PR's; remove it once #494 is merged:
-> `git worktree remove ~/src/localmail-wt/from-me`). The `handoff-112`
-> worktree is removed.
+> the Mac (carried; ask before removing). On the DGX,
+> `~/src/localmail-wt/negated-ops` (this PR's; remove it once #499 is
+> merged) and `~/src/localmail-wt/port-494-notes` (#497's, merged; made by
+> another session, so it was left alone). The `from-me` and
+> `claude-md-split` worktrees are removed.
 
 ## Project context (1-minute version)
 
@@ -38,93 +40,64 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### PR #494 (open, not merged): #493, mail the user sent is marked, and a search can filter on it
+### PR #499 (open, not merged): #496, a negated operator is refused by name
 
 | SHA | What |
 |---|---|
-| `018d768` | the feature and its tests |
-| `112ce68` | README, MCP guide, manual, CLAUDE.md; two tests a mutation run asked for |
-| `a208e00` | what the review found, below |
-| `360a2d3` | a Gmail address is read the way Gmail reads it, below |
+| `fe92c59` | the change, its tests, README, MCP guide, manual, `docs/dev/gui-server.md` |
+| `b2be8e2` | the from_me notes that came with #497 say the new behaviour |
 | after it | this handoff |
 
-- **What it adds:** `from_me` (true or false) on every search hit, every
-  `/v1/messages` and `/v1/changes` row and the message detail. A search
-  filter `filters.from_me`, with the query operator `from_me:true` /
-  `from_me:false`. `api_minor` 9. The MCP `search` tool takes `from_me`,
-  and the MCP tools' rows carry the field.
-- **The rule:** the sender's address equals the address of one of the
-  caller's accounts; case and surrounding spaces, tabs and line breaks are
-  ignored. A message with no sender is `false`.
-- **Whose accounts:** the accounts the calling localmail user or API key is
-  granted (your ruling). The CLI has no user and compares with every
-  account. A restricted key learns nothing about accounts it cannot see.
-- **The limit:** it repeats the `From:` header, which anyone can write. The
-  docs and the MCP tool description say so.
-- **Where the rule lives:** `src/localmail/search/sender_identity.py`.
-  Postgres normalises both addresses with one expression. The filter
-  compares in SQL and the field in Python, bound by a test over the same
-  rows. CLAUDE.md has the reasons.
-- **Beyond the issue:** `/v1/changes` rows carry the flag too, so both
-  listings have one row shape. `has:` and `from_me:` now share one parser
-  for two-valued operators.
-- **An independent review found no leak and no dropped filter.** It found,
-  all fixed in `a208e00`:
-  - the MCP tool read `"yes"` and `1` as true (the SDK's argument model is
-    lax); the parameter is a strict boolean now;
-  - the docs said localmail stores no folder role, repeating the issue. It
-    stores the IMAP folder flags (`mailboxes.flags`, `\Sent` included
-    where the server reports it), so a Sent-folder check is possible, just
-    not built.
-- **The first cut marked 39 of your 40,314 DGX messages, and you caught
-  it.** The account is stored as `horst.herb@gmail.com`; Gmail writes the
-  same mailbox's sent mail as `horstherb@gmail.com`. The rule compared the
-  two spellings exactly, so none of the 3,380 messages in `[Gmail]/Sent
-  Mail` was marked. Fixed in `360a2d3`: for `gmail.com` and
-  `googlemail.com` only, the dots before the `@` and a `+suffix` are
-  dropped before comparing. **3,508 messages are marked now**, among them
-  every message in the Sent folder. The other 128 are not in the Sent
-  folder; what they are was not looked at.
-- **The review also found #496** (filed, not changed): `-from_me:true` and
-  `-has:attachment` are read as free text, so the search runs unfiltered.
-  It was so before this PR for `has:`.
-- **Measured on the live DGX archive, read-only** (40,314 messages, 3,508
-  of them from the user): the date page takes 0.6 ms unfiltered, 1.3 ms
-  with `from_me:false` and 3.5 ms with `from_me:true`. With addresses that
-  match nothing, `from_me:true` reads the whole archive: 55 ms. There is no
-  index for it.
-- **Verification (DGX):** 5,402 passed, 2 skipped; mypy no issues in 179
-  files; CI green on both Pythons; 39 mutations of the change, each caught
-  (three needed a new test first).
-- **Not done:** a `localmail search` flag (the operator works in the query
-  text); more than one address per account; a Sent-folder check.
+- **What changed:** `-after:`, `-before:`, `-has:`, `-account_id:`,
+  `-folder_id:` and `-from_me:` are a 400 over HTTP and MCP and exit 2 on
+  the CLI. For `has:` and `from_me:` the message gives the form to write:
+  `from_me: cannot be negated with a leading '-'; write from_me:false`.
+- **The old behaviour was worse than #496 says.** Not an unfiltered search:
+  Postgres splits the token at the colon, so `invoice -has:attachment`
+  left out mail holding the word "has" and **required** the word
+  "attachment".
+- **A quoted `"-from_me:true"` stays a phrase**, so the text can still be
+  searched for.
+- **The text operators have the same fault** (`-from:alice` requires the
+  word "alice"). Filed as #498, not changed.
+- **Verification (DGX):** 5,438 passed, 2 skipped; mypy no issues in 179
+  files; 14 mutations of the change, each caught; CI green on both Pythons
+  at `b2be8e2`. **No independent review was run.**
 
-### Before it, session 112: PR #491
+### #494 deployed on the DGX (`39a9857`, 14:30 AEDT)
 
-HTML bodies up to 1,000,000 characters are scanned for the images they
-show, with a second limit on length times distinct words. Deployed on the
-DGX. Details are in CLAUDE.md and
-`docs/handoffs/2026-12-29T233122-utc-491-deployed.md`.
+- No migration. `/v1/version` reports `api_minor` 9.
+- Over HTTPS with a temporary API key (minted for the check, then removed):
+  `from_me: true` paged to the end gives 3,508 hits, none wrong;
+  `from_me: false` gave 2,000 hits over 10 pages, none wrong (not paged to
+  the end). The operator works in a ranked query both ways.
+- The Sent-folder check prints 0 unmarked of 3,380.
+- No WARNING or ERROR in either journal in the 12 minutes after the restart.
+
+### #497 (merged, made by another session)
+
+#495's merge had dropped the developer notes #494 wrote. #497 put them back
+into `docs/dev/`.
 
 ## What's next
 
-### 0. **Merge #494** (yours)
-- Code, docs and this handoff in one PR. CI is green.
+### 0. **Merge #499** (yours)
+- Code, docs and this handoff in one PR. Check that CI is green first.
 
-### 0b. **Deploy #494 on the DGX** (after the merge; 5 minutes)
+### 0b. **Deploy #499 on the DGX** (after the merge; 5 minutes)
 - No migration. Pull, sync, restart both services (the one-line deploy
-  under "Exact commands"), then remove the `from-me` worktree.
-- **Acceptance:** `/v1/version` reports `api_minor` 9 and the merge commit
-  as `build_hash`. A search with `{"filters": {"from_me": false}}` returns
-  no hit whose `from_me` is true. Paging `{"query": "", "filters":
-  {"from_me": true}}` to the end returns about 3,508 hits (the count on
-  2026-12-30). The Sent-folder check under "Exact commands" prints 0 for
-  every account. No WARNING or ERROR in either journal after the restart.
+  under "Exact commands"), then
+  `git worktree remove ~/src/localmail-wt/negated-ops`.
+- **Acceptance:** `/v1/version` shows the merge commit as `build_hash`
+  (`api_minor` stays 9). `localmail search 'invoice -from_me:true'` exits 2
+  and names `from_me:false`; `localmail search 'invoice from_me:false'`
+  returns hits. No WARNING or ERROR in either journal after the restart.
 - **Then tell kastellan** (yours): it can raise its minimum `api_minor` to
-  9, pass the filter through, read the served field and drop its own
-  `/v1/accounts` request (hherb/kastellan PR 1149's workaround).
+  9, pass `from_me` through, read the served field and drop its own
+  `/v1/accounts` request (hherb/kastellan PR 1149's workaround). And after
+  #499, a query with `-has:`, `-from_me:`, `-after:` and so on is a 400.
 
-### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489, #491 and #494)
+### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489, #491, #494 and #499)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
   its vector index under an exclusive lock. `launchctl bootout` (or stop)
   `com.localmail.daemon`, pull, sync, `estimate-upgrade` (it under-projects
@@ -138,7 +111,7 @@ DGX. Details are in CLAUDE.md and
   `backfill-nested-attachments` should store 0. The first re-reads some
   stored mail (369 of 8,498 messages on the DGX, 2 s), so allow it a minute
   there. A `too large to check` line is possible there and is not a fault.
-- **Acceptance:** `/v1/version` reports `api_minor` 9 (8 without #494); `search-status` shows
+- **Acceptance:** `/v1/version` reports `api_minor` 9; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
   total`. Nothing was measured there.
@@ -169,8 +142,8 @@ DGX. Details are in CLAUDE.md and
   looked at; check the traceback before assuming it is the same cause.
 
 ### 4. **Other candidates**
-- **#496** (a negated operator such as `-from_me:true` is free text;
-  decide whether to refuse or honour it).
+- **#498** (`-from:alice` requires the word "alice"; decide whether to
+  refuse it, build a "not from" filter, or leave it documented).
 - **From #493, none filed:** an index for `from_me:true` if 55 ms on 40k
   messages for an archive with no sent mail matters (on
   `sender_identity.SENDER_KEY_SQL`, next free migration);
@@ -187,7 +160,7 @@ DGX. Details are in CLAUDE.md and
 - **Tell kastellan** (yours; carried): problem+json 400s on `/v1/search`,
   `filters.lang` as a list, #419 syntax, #415 dates, `api_minor` 5 to 9
   features (8: `has_attachment` skips embedded images, #365; 9: `from_me`,
-  #493, once #494 is deployed), #373 (`'` is
+  #493), #373 (`'` is
   literal), #378. After #486's backfill a message's `attachments` list grows
   at the end; existing indexes do not move.
 - **From #475** (none filed): the `-word` exclusion's array is computed once
@@ -206,7 +179,7 @@ DGX. Details are in CLAUDE.md and
   source). Check the source again before bumping; the alert's range is not
   evidence.
 - **Dependabot #243 (transformers) and #245 (Pillow):** blocked; see
-  CLAUDE.md's December round.
+  `docs/dev/search.md`, "The December 2026 round".
 - **docling > 2.159.2:** probe the next release when it lands. 2.143 through
   2.159.2 fail `native_table` under rapidocr. Worth reporting upstream.
 - **emSign G3:** re-check the trust stores after OS updates.
@@ -221,22 +194,23 @@ DGX. Details are in CLAUDE.md and
 
 ## Rulings made this session
 
-Yours (session 113): "me" is all accounts belonging to the same localmail
-user, i.e. the accounts the caller is granted.
+Mine (session 114; say if you want any changed):
+- **#496: refused, not honoured.** Reading `-from_me:true` as
+  `from_me:false` stays possible later; a refusal can become an answer
+  without breaking a caller, but not the reverse.
+- **`--from_me:true` is refused too**, and a dash before an operator with an
+  empty or unknown value gets the same message.
+- **No `api_minor` bump** for it, as for earlier refusals (#364, #378).
+- **#498 was filed, not built**: it needs your decision.
+- **I removed the `claude-md-split` worktree and both merged local
+  branches** after checking they were clean and fully on `main`.
 
-Mine (session 113; say if you want any changed):
-- **#493 was the issue to build.** It was filed after the last handoff, and
-  the first three items of that handoff need the Mac or a browser.
-- **`/v1/changes` rows carry `from_me` too.** The issue names the search
-  hit, the `/v1/messages` row and the detail only.
-- **`from_me` is on every search hit by default**, as the issue asks, so a
-  default hit has one more key than before.
-- **A non-boolean `from_me` is refused, not coerced**, over HTTP and MCP.
-  `has_attachment` still accepts `"yes"`, as before.
-- **No index and no CLI flag.**
-- **The review was one independent reviewer agent**, not the `code-review`
-  skill: you had not asked for `/finalcheck`.
-- **#496 was filed, not fixed in #494**: it changes a 200 for `has:` too.
+Carried from session 113 (yours): "me" is all accounts belonging to the same
+localmail user, i.e. the accounts the caller is granted.
+
+Carried from session 113 (mine): `/v1/changes` rows carry `from_me` too; it
+is on every search hit by default; a non-boolean `from_me` is refused, while
+`has_attachment` still accepts `"yes"`; no index and no CLI flag.
 
 Carried from session 112 (mine): the product limit for scanning an HTML
 body is 10^10.
@@ -271,8 +245,9 @@ Carried from session 108 (yours): codes next to punctuation are left alone
   arm 4), not `COALESCE(internal_date, date_sent)`.
 - `estimate-upgrade` under-projects `0040` (about 4.7 s for the DGX copy;
   7–9 s measured).
-- `searcher.py:846` still says "four arms"; two older CLAUDE.md entries
-  still say `4 * candidates_per_arm` and "one `ORDER BY m.date_sent`";
+- `searcher.py:885` still says "four arms"; two older entries still say
+  `4 * candidates_per_arm` (`docs/dev/gui-server.md`) and "one `ORDER BY
+  m.date_sent`" (`docs/dev/schema.md`);
   `_TS_WEIGHT_LABELS` is defined below its use; three test files re-declare
   a fake embedding class.
 - Pre-existing, seen by the reviewer: `-²` (and `invoice -²`) returns
@@ -282,6 +257,10 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 In this list #477 is merged; on the Mac it is not deployed yet.
 
+000000000a. **#499 turns some 200s into 400s.** Whether kastellan or a saved
+          query sends a negated operator was not checked. In the desktop GUI
+          such a query typed into the box goes to the server and comes back
+          as an error; how that looks in the window was not checked.
 00000000a. **A default search hit has one more key, `from_me`** (#494). A
           client that refuses unknown keys in a hit would fail. The desktop
           GUI ignores them; kastellan was not checked.
@@ -462,8 +441,8 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 # The test database is localmail_test in the localmail-pg container (port 5532).
 
 # Sent-folder check (#493, read-only): mail in a \Sent-flagged folder that
-# from_me does not mark, per account. Expect 0 everywhere. Run it where the
-# code is #494 or later (on the DGX: the deployment tree after the deploy).
+# from_me does not mark, per account. Expect 0 everywhere (DGX: 0 of 3,380 on
+# 2026-12-30). Run it where the code is #494 or later.
 uv run --no-sync python - <<'PY'
 import pathlib, tomllib, psycopg
 from localmail.search.sender_identity import FROM_ME_SQL, fetch_my_addresses
@@ -482,15 +461,15 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5402 passed, 2 skipped (session 113, on #494, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
-# Faster (0:37 on the DGX with 12, on #491; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5438 passed, 2 skipped (session 114, on #499, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+# Faster (0:41 on the DGX with 12, on #499; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N). Never two on one. Drop the databases and their
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (179 files on #494)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (179 files on #499)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 554 passed, 0 errors, 0 vulnerabilities (DGX, session 109)

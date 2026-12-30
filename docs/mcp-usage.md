@@ -296,6 +296,8 @@ breaks ignored; for Gmail also the dots before the `@` and a `+suffix`),
 and `1` are refused, not read as true. Pass `from_me=false` to `search` to leave the user's own
 sent mail out of an answer to "what did I receive?", or `from_me=true` to see
 only it. The same works as `from_me:true` / `from_me:false` inside `query`.
+A `-` in `query` excludes words, not filters: `-from_me:true` and
+`-has:attachment` are refused with the form to use instead.
 
 It repeats the `From:` header, which anyone can write: a message that claims
 the user's address as its sender is marked too. Treat it as a strong hint,

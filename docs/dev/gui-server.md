@@ -3985,6 +3985,37 @@ for the full design.
     `account:`/`folder:`/`attachment_name:` stays free text, because
     `subject: meeting` and `reply to: bob` are ordinary queries. Pinned by
     `tests/test_query_operator_values.py`.
+  - **A fixed-shape operator with a leading dash is refused (#496).**
+    `-from_me:true`, `-has:attachment`, `-after:…`, `-before:…`,
+    `-account_id:…` and `-folder_id:…` raise `QueryParseError` naming the
+    operator (`query._reject_negated_operator`). Each used to be free text,
+    and not the harmless kind the issue describes ("an excluded word no
+    message holds"): `websearch_to_tsquery('simple', …)` splits at the colon,
+    so `invoice -has:attachment` is `'invoice' & !'has' & 'attachment'` (mail
+    holding "has" left out, the word "attachment" required) and
+    `-from_me:true` is `!('from' <-> 'me') & 'true'`. A 200 either way.
+    Read off the DGX's Postgres. For `has:` and `from_me:` the message ends
+    with the form to write (`from_me:false`, `has:no-attachment`; both forms
+    when the value is unknown or empty).
+    - **Refused (the issue's option 1), not read as the opposite value**
+      (its option 2). A 400 can later become an answer without breaking a
+      caller; an answer cannot become a 400. It also keeps `-` meaning one
+      thing: excluding words.
+    - **Judged on the raw token, so `"-from_me:true"` in quotes stays a
+      phrase**: inside quotes a dash is not a negation in the free-text
+      reading either (#419), and it is the way left to search for the text.
+      `-"from_me:true"` and `-from_me:"true"` are refused: quotes never hid
+      an operator. Any number of dashes counts, since `--from_me:true`
+      (websearch's "require this word") filtered nothing either.
+    - **The text operators are left alone**, as in #378: `-from:alice` is
+      still `!'from' & 'alice'`, which requires the word it was meant to
+      exclude. That is #498, which stays open: honouring it needs a NOT
+      filter, and refusing it needs a ruling on `-subject:` style text.
+    - **No `api_minor` bump**: nothing was added, like #364 and #378.
+    - Pinned by `tests/test_query_negated_operator.py`, whose first test
+      fails when `_FIXED_SHAPE_OPERATORS` gains a member the refusal test
+      does not cover, plus two rows in `test_api_search_malformed_query.py`
+      (HTTP and MCP share that gate) and one in `test_cli_search.py`.
   - **Unknown keys:** unknown filter keys (`filter_key_error`, inside
     `build_query_string`) and unknown top-level fields (the route, via
     `extra: "allow"` + `model_extra`) are a 400 problem+json naming the key.

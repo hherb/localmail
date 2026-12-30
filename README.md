@@ -1140,7 +1140,18 @@ same holds for an operator typed into `query` whose value has a fixed shape:
 an id that is not plain ASCII digits (`account_id:abc`, `account_id:-1`), is a 400. Each used to be
 kept as free text, so `has:"` searched for the word "has"
 ([#378](https://github.com/hherb/localmail/issues/378)). A text operator with
-no value (`subject: meeting`, `reply to: bob`) is still ordinary text. `lang` takes a list as well as a string (`["en", "de"]` matches
+no value (`subject: meeting`, `reply to: bob`) is still ordinary text. One of
+those fixed-shape operators, or `from_me:`, with a `-` in front
+(`-from_me:true`, `-has:attachment`, `-after:2026-01-01`) is a 400 as well,
+naming the operator and, for `has:` and `from_me:`, the form to write
+(`from_me:false`, `has:no-attachment`). It used to be read as words, split
+at the colon: `-has:attachment` left out mail holding the word `has` and
+required the word `attachment`, with a 200
+([#496](https://github.com/hherb/localmail/issues/496)). `-` excludes words,
+not filters. In front of a text operator (`-from:alice`) it is still read
+that way: mail holding the word `from` is left out and the word `alice` is
+required. Write the sender filter without the dash; there is no "not from"
+filter. `lang` takes a list as well as a string (`["en", "de"]` matches
 either), and each member is held to the same rules; an empty list is refused, since it would match every language. A value of the wrong JSON type, or
 out of range (a number for `lang`, `"limit": 500`, a string for `fields`, a
 body that is not a JSON object), is a problem+json 400 too, its `detail` one
@@ -1727,7 +1738,10 @@ per-message by `lingua-language-detector`), `has:attachment` and
 any other `has:` value is refused — a 400 over HTTP and
 MCP, a usage error with exit 2 on the CLI), `from_me:true` and
 `from_me:false` (mail whose sender address is one of your accounts'
-addresses, or the rest; any other value is refused the same way). Each operator
+addresses, or the rest; any other value is refused the same way). A `-` in
+front of `has:`, `from_me:`, `after:`, `before:`, `account_id:` or
+`folder_id:` is refused the same way too: write `from_me:false` or
+`has:no-attachment`, since `-` excludes words, not filters. Each operator
 may appear multiple times where it makes sense (e.g. multiple `lang:`
 accumulate; `lang:en lang:de` matches either). Bodies shorter than
 `search.body_lang_min_text_chars` (default 20) and detections below

@@ -15,6 +15,8 @@ Supported operators (all optional, in any order, anywhere in the query):
 Anything not matched by an operator becomes free-text (joined with spaces,
 preserved in encounter order). The free text keeps web-search syntax for the
 lexical arms (#419): ``"quoted phrase"``, ``OR`` (any case), ``-excluded``.
+The dash excludes words only: in front of ``after:``, ``before:``, ``has:``,
+``account_id:``, ``folder_id:`` or ``from_me:`` it is refused (#496).
 """
 
 from __future__ import annotations
@@ -286,6 +288,51 @@ def _parse_flag(
     return wanted
 
 
+#: The two-valued operators and their value tables. Only these have an
+#: opposite a refusal can name.
+_FLAG_VALUES: dict[str, dict[str, bool]] = {
+    "has": _HAS_VALUES, "from_me": _FROM_ME_VALUES}
+
+#: Written before a free-text term, this excludes it (``_is_exclusion``).
+_NEGATION = "-"
+
+
+def _negation_refusal(op: str, value: str) -> str:
+    """The message for ``-<op>:<value>``: the operator, and for a two-valued
+    one the form that says what the dash was meant to (#496)."""
+    refusal = f"{op}: cannot be negated with a leading {_NEGATION!r}"
+    values = _FLAG_VALUES.get(op)
+    if values is None:
+        return refusal
+    # An unknown or empty value sets neither, so both forms are named.
+    negated = values.get(value.lower())
+    forms = [f"{op}:{v}" for v, sets in values.items() if sets is not negated]
+    return f"{refusal}; write {' or '.join(forms)}"
+
+
+def _reject_negated_operator(tok: str, raw: str) -> None:
+    """Refuse a fixed-shape operator written with a leading dash (#496).
+
+    ``-from_me:true`` was free text, which ``websearch_to_tsquery`` splits
+    at the colon into ``!('from' <-> 'me') & 'true'``: a different search,
+    answered with a 200, where a filter is to be honoured or refused (#364,
+    #378). Refused rather than read as the opposite value, because a refusal
+    can later become an answer without breaking a caller and the reverse
+    cannot.
+
+    Judged on ``raw``: a dash inside quotes (``"-from_me:true"``) is part of
+    a phrase, not a negation, and stays the way to search for the text. Any
+    number of dashes counts: ``--from_me:true`` filters nothing either. The
+    text operators (``-from:alice``) stay free text (#498), for the reason
+    ``_FIXED_SHAPE_OPERATORS`` leaves them out.
+    """
+    if not raw.startswith(_NEGATION):
+        return
+    op, sep, value = tok.lstrip(_NEGATION).partition(":")
+    if sep and op.lower() in _FIXED_SHAPE_OPERATORS:
+        raise QueryParseError(_negation_refusal(op.lower(), value))
+
+
 def _reject_unstorable(tok: str) -> None:
     """Refuse a token Postgres cannot take as text, naming its operator (#377).
 
@@ -317,9 +364,10 @@ def parse_query(query: str) -> ParsedQuery:
     """Decompose a query string into free text + structured filters.
 
     Raises ``QueryParseError`` for a malformed date or id, an empty ``lang:``
-    or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), an unknown or
-    contradictory ``has:`` or ``from_me:``, and a NUL or lone surrogate anywhere in the query.
-    An empty text operator (``subject:``) stays free text.
+    or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), a fixed-shape
+    operator negated with a leading dash, an unknown or contradictory
+    ``has:`` or ``from_me:``, and a NUL or lone surrogate anywhere in the
+    query. An empty text operator (``subject:``) stays free text.
     """
     free_parts: list[str] = []
     f_account_names: list[str] = []
@@ -334,6 +382,7 @@ def parse_query(query: str) -> ParsedQuery:
 
     for tok, raw in _tokenize(query):
         _reject_unstorable(tok)
+        _reject_negated_operator(tok, raw)
         if ":" in tok:
             op, _, value = tok.partition(":")
             op_l = op.lower()
@@ -370,10 +419,10 @@ def parse_query(query: str) -> ParsedQuery:
                     f_before = _parse_date(value, "before")
                 elif op_l == "has":
                     f_has_attachment = _parse_flag(
-                        "has", _HAS_VALUES, value, f_has_attachment)
+                        op_l, _FLAG_VALUES[op_l], value, f_has_attachment)
                 elif op_l == "from_me":
                     f_from_me = _parse_flag(
-                        "from_me", _FROM_ME_VALUES, value, f_from_me)
+                        op_l, _FLAG_VALUES[op_l], value, f_from_me)
                 continue
         # A spaced dash is a separator ("Order confirmation - Qantas"), but
         # websearch_to_tsquery reads it as negating the next word (#419).

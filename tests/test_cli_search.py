@@ -215,6 +215,7 @@ def _real_searcher_without_db(monkeypatch):
     ("invoice after:last-week", "Error: after: expected YYYY-MM-DD"),
     ("has:attachments", "Error: has: expected 'attachment'"),
     ("has:attachment has:no-attachment", "Error: has: 'attachment' and"),
+    ("invoice -from_me:true", "Error: from_me: cannot be negated"),
 ])
 def test_a_malformed_query_is_a_usage_error_not_a_traceback(
         monkeypatch, cli_config, query, needle):

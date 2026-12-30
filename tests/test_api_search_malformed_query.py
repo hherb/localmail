@@ -28,9 +28,11 @@ from localmail.api.search_cursor import SearchCursor, encode_search_cursor
 from localmail.search.searcher import KeysetCursor, PoolMetadata
 
 #: The raising shapes ``search.query`` has: a date or id it cannot parse,
-#: and an operator whose value is empty (#378 added the last three).
+#: an operator whose value is empty (#378 added those three), and a negated
+#: fixed-shape operator (#496, the last two).
 MALFORMED = ["invoice after:last-week", "invoice before:soon", "lang:",
-             "invoice has:", 'invoice before:"', "account_id:abc invoice"]
+             "invoice has:", 'invoice before:"', "account_id:abc invoice",
+             "invoice -from_me:true", "invoice -has:attachment"]
 
 
 def _searcher() -> MagicMock:

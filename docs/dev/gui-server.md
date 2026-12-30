@@ -3365,8 +3365,8 @@ for the full design.
     index *i* (review: it used to drop them). HTTP only (#368).
   - **`filters.attachment_name` / DSL `attachment_name:`** (item 4) keeps
     messages where some file name contains the value: `strpos(lower(…),
-    lower(%s))`, so `_`/`%` are literal (unlike the `ILIKE` substring
-    filters beside it). The rule is `attachment_names.NAME_CONTAINS_SQL`,
+    lower(%s))`, so `_`/`%` are literal (the `ILIKE` substring
+    filters beside it escape them since #498). The rule is `attachment_names.NAME_CONTAINS_SQL`,
     composed by `_filter_sql`, so every arm and the date walk apply it.
     Unindexed — measured on the 132k Mac archive, a name matching nothing
     walks the whole archive in ~0.2 s warm. MCP has the parameter too.
@@ -3965,7 +3965,7 @@ for the full design.
       every string flag value (`--account`, `--folder` and `--label`
       included, which were emitted unquoted or unstripped) goes through
       `search/query.py::quoted_filter_value`, the stripping rule
-      `api.search._quote_value` now delegates to, so the two composers
+      `api.filter_values.quote_value` now delegates to, so the two composers
       cannot quote differently. A value of only quotes is a `UsageError`.
       Same precedence flip as #367: a query operator now out-votes its flag
       (#369). Pinned by `tests/test_cli_search_query.py` (#367's two
@@ -3982,9 +3982,98 @@ for the full design.
     searched for the word "has" and flipped the query to rankable. The set is
     `query._FIXED_SHAPE_OPERATORS`. **The text operators are left out on
     purpose**, per the issue's own caution: an empty `subject:`/`to:`/`from:`/`label:`/
-    `account:`/`folder:`/`attachment_name:` stays free text, because
+    `account:`/`folder:`/`attachment_name:` stays free text (not with a dash
+    in front, see #498 below), because
     `subject: meeting` and `reply to: bob` are ordinary queries. Pinned by
     `tests/test_query_operator_values.py`.
+  - **A fixed-shape operator with a leading dash is refused (#496).**
+    `-from_me:true`, `-has:attachment`, `-after:…`, `-before:…`,
+    `-account_id:…` and `-folder_id:…` raise `QueryParseError` naming the
+    operator (`query._parse_negated`). Each used to be free text,
+    and not the harmless kind the issue describes ("an excluded word no
+    message holds"): `websearch_to_tsquery('simple', …)` splits at the colon,
+    so `invoice -has:attachment` is `'invoice' & !'has' & 'attachment'` (mail
+    holding "has" left out, the word "attachment" required) and
+    `-from_me:true` is `!('from' <-> 'me') & 'true'`. A 200 either way.
+    Read off the DGX's Postgres. For `has:` and `from_me:` the message ends
+    with the form to write (`from_me:false`, `has:no-attachment`; both forms
+    when the value is unknown or empty).
+    - **Refused (the issue's option 1), not read as the opposite value**
+      (its option 2). A 400 can later become an answer without breaking a
+      caller; an answer cannot become a 400.
+    - **Judged on the raw token, so `"-from_me:true"` in quotes stays a
+      phrase**: inside quotes a dash is not a negation in the free-text
+      reading either (#419), and it is the way left to search for the text.
+      `-"from_me:true"` and `-from_me:"true"` are refused: quotes never hid
+      an operator. Any number of dashes counts, since `--from_me:true`
+      (websearch's "require this word") filtered nothing either.
+    - **The text operators exclude instead** (#498, the next entry).
+    - **No `api_minor` bump**: nothing was added, like #364 and #378.
+    - Pinned by `tests/test_query_negated_operator.py`, whose first test
+      fails when `_FIXED_SHAPE_OPERATORS` gains a member the refusal test
+      does not cover, plus two rows in `test_api_search_malformed_query.py`
+      (HTTP and MCP share that gate) and one in `test_cli_search.py`.
+  - **A negated text operator leaves mail out (#498, `api_minor` 10).**
+    `-from:`, `-to:`, `-subject:`, `-label:`, `-account:`, `-folder:`,
+    `-attachment_name:` and `-lang:` in the query; `filters.not_from`,
+    `not_to`, `not_subject`, `not_attachment_name`, `not_lang` (a string or a
+    list) over HTTP and MCP. Operator ruling: a real filter, not a refusal.
+    Before, `-from:alice` was `!'from' & 'alice'` and required the word.
+    - **The predicates are one table**,
+      [src/localmail/search/text_filters.py](../../src/localmail/search/text_filters.py),
+      read by the filter and by its exclusion, so an exclusion is the exact
+      complement. `SearchFilters.excluded` holds `Exclusion(op, value)` pairs
+      and `_filter_sql` appends one clause each, so every arm, the date walk
+      and a grown pool have them.
+    - **`IS NOT TRUE`, never `NOT`.** `from_addr ILIKE x OR from_name ILIKE x`
+      is NULL for a message with no display name, and so is its `NOT`. On the
+      DGX archive (40,315 messages) a plain `NOT` lost 2,078 messages from a
+      `-from:` search and 54 from a `-subject:` one, silently. Filter plus
+      exclusion add up to the archive for all eight operators there.
+    - **So unknown is kept**: `-lang:de` keeps mail with no detected
+      language, where `lang:de` leaves it out.
+    - **They only narrow**, so the ACL clamp needs no change. `-account:`
+      compares names in SQL and needs no resolved ids.
+    - **A name nothing has excludes nothing, and is logged, not refused**
+      (`text_filters.UNKNOWN_NAMES_SQL`: account, folder, label): a refusal
+      would tell an API user which names exist. The positive filter shows the
+      mistake as 0 hits; the exclusion returns a normal page that still holds
+      the trash, so `-folder:Trash` (Gmail's is `[Gmail]/Trash`) is not used
+      as an example anywhere.
+    - **A language that is no two-letter code is refused** (`-lang:german`,
+      `not_lang: "en-US"`), for the same reason. There it leaks nothing.
+      `lang:german` still finds nothing.
+    - **`%`, `_` and `\` are literal in `from`, `to`, `subject` and `label`,
+      filter and exclusion alike** (`text_filters._literal`). They were LIKE
+      wildcards: `-from:john_doe` hid `johnXdoe` as well, unseen, and
+      `label:INBO\` was an unhandled 500 (`InvalidEscapeSequence`), on `main`
+      too, but only in an archive with a folder name that reaches the
+      backslash. The documentation always said "substring". This narrows the
+      positive filters: `label:%Trash%` used to work, undocumented.
+    - **An exclusion next to an `OR` is refused.** It holds for the whole
+      query, so it cannot be one alternative, and lifting it out left the
+      `OR` behind as a required word. One cost: a structured exclusion with a
+      query that starts with a bare `or` is refused as well, because the
+      composer puts filters first; the message says to quote the word. The
+      positive operators still leave the `OR` behind (#500, open).
+    - **`MAX_EXCLUSIONS` (100) per query**, refused past it: each is a clause
+      with its own parameters, and Postgres takes 65,535 of those.
+    - **Two dashes are refused**, since websearch reads `--word` as requiring
+      it. An empty value is refused too, unlike `subject: meeting` (#378):
+      `-from: alice` as text requires "alice", the opposite of the request.
+    - **No structured form for label, account or folder names**, as for the
+      positive filters, and none for `folder_ids`.
+    - **An operator must be excludable or fixed-shape**: a test fails when a
+      new one is neither, or its negation would be free text again.
+    - The structured half lives in
+      [src/localmail/api/filter_values.py](../../src/localmail/api/filter_values.py)
+      with the quoting rules it shares (`quote_value`, `language_code`).
+    - **Measured on the DGX**, read-only: the date page takes 1 to 16 ms with
+      one exclusion (5 ms without), 65 ms when nearly everything is excluded.
+      A ranked search is unchanged at about 1.3 s, 1.6 s with 100.
+    - Pinned by `tests/test_query_exclusions.py`,
+      `tests/test_search_exclusions.py` (the complement, on both retrieval
+      paths) and `tests/test_exclusions_wire.py`.
   - **Unknown keys:** unknown filter keys (`filter_key_error`, inside
     `build_query_string`) and unknown top-level fields (the route, via
     `extra: "allow"` + `model_extra`) are a 400 problem+json naming the key.
@@ -4057,7 +4146,7 @@ for the full design.
       - A `lang` containing whitespace or a quote. It is emitted unquoted,
         so `en has:no-attachment` injected a filter and `en'` swallowed
         every token after it.
-      - A `from`/`to`/`subject` value that is empty once `_quote_value`
+      - A `from`/`to`/`subject` value that is empty once `quote_value`
         strips its quotes. `subject:""` parses as the free-text token
         `subject:`.
       - An empty string is still an absent filter.
@@ -4278,9 +4367,9 @@ for the full design.
   - **`localmail search --format json` now prints `my_addresses`** (every
     account's address, the CLI having no user) and `from_me` under
     `query.filters`: it prints the parsed query as a whole. Operator-only.
-  - **`-from_me:true` is free text, not `from_me:false`**, like
-    `-has:attachment`: a negated operator is not an operator. That is
-    #496, which stays open.
+  - **`-from_me:true` is refused, not read as `from_me:false`** (#496; see
+    the entry after #378's above). Before that it was free text, like
+    `-has:attachment`.
   - **39 mutations, each caught** (three needed a new test: unresolved
     addresses read as nobody, the MCP tool's lax boolean, and the regex's
     dot). **A mutation run whose database is gone reports every mutation as

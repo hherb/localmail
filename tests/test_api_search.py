@@ -69,7 +69,7 @@ def test_a_non_boolean_has_attachment_is_refused(value) -> None:
     {"lang": "en"},
     {"to": 'bob "the" builder'},
     # A quote inside a filter value precedes the free text, so it must not
-    # open a run that swallows it: `_quote_value` strips `"` and wraps in `"`.
+    # open a run that swallows it: `quote_value` strips `"` and wraps in `"`.
     {"from": "o'brien@example.com"},
     {"subject": 'say "hi'},
     {"subject": "don't forget", "to": "it's"},

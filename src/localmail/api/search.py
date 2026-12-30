@@ -16,6 +16,12 @@ from datetime import datetime
 from typing import Any, assert_never
 
 from localmail.api.errors import SearchCursorExpired, ValidationFailed
+from localmail.api.filter_values import (
+    EXCLUSION_FILTERS,
+    exclusion_tokens,
+    language_code,
+    quote_value,
+)
 from localmail.api.ids import parse_int_id
 from localmail.api.search_cursor import (
     FreshPlan,
@@ -34,7 +40,6 @@ from localmail.search.query import (
     ParsedQuery,
     QueryParseError,
     parse_query,
-    quoted_filter_value,
 )
 from localmail.search.snippet_width import snippet_width_error
 from localmail.search.page_cache import CacheMissError, PageOutOfPoolError
@@ -68,7 +73,7 @@ _SUPPORTED_FILTER_KEYS = frozenset({
     "attachment_name", "from_me",
     "account_ids", "folder_ids",
     "date_from", "date_to", "lang",
-})
+}) | EXCLUSION_FILTERS.keys()
 
 
 def filter_key_error(filters: Mapping[str, object]) -> str | None:
@@ -115,7 +120,9 @@ def build_query_string(*, free_text: str, filters: dict[str, Any]) -> str:
     `free_text` (`from:`, `after:`, …) out-votes a conflicting structured
     filter, because `parse_query` keeps the last value and the free text is
     last. That is the silent last-token-wins #369 exists to end; `has:`
-    already refuses a conflict, and list-valued filters are unioned.
+    already refuses a conflict, list-valued filters are unioned, and
+    exclusions (`not_from`, `-from:`) add up; `exclusion_tokens` says what an
+    empty one does.
 
     Raises `ValidationFailed` for a key that is not a filter
     (`filter_key_error`) and for a malformed value: dates must be YYYY-MM-DD,
@@ -144,13 +151,13 @@ def _filter_tokens(filters: dict[str, Any]) -> list[str]:
         for vs_v in vs:
             out.append(f"folder_id:{parse_int_id(str(vs_v), field='folder_id')}")
     if (v := filters.get("from")):
-        out.append(f'from:{_quote_value(v, "from")}')
+        out.append(f'from:{quote_value(v, "from")}')
     if (v := filters.get("to")):
-        out.append(f'to:{_quote_value(v, "to")}')
+        out.append(f'to:{quote_value(v, "to")}')
     if (v := filters.get("subject")):
-        out.append(f'subject:{_quote_value(v, "subject")}')
+        out.append(f'subject:{quote_value(v, "subject")}')
     if (v := filters.get("attachment_name")):
-        out.append(f'attachment_name:{_quote_value(v, "attachment_name")}')
+        out.append(f'attachment_name:{quote_value(v, "attachment_name")}')
     if (v := filters.get("after")):
         _validate_date(v, "after")
         out.append(f"after:{v}")
@@ -171,19 +178,7 @@ def _filter_tokens(filters: dict[str, Any]) -> list[str]:
             if not values:
                 raise ValidationFailed("lang: empty list not allowed")
             for one in values:
-                s = str(one).strip().lower()
-                if not s:
-                    raise ValidationFailed("lang: empty value not allowed")
-                # Emitted unquoted, so whitespace or a quote here re-tokenizes
-                # the composed query: `en has:no-attachment` injected a filter,
-                # and `en"` would open a quote swallowing every token after
-                # it — the `has:` filter and the free text alike. `'` is no
-                # quote since #373, but no language code holds one either.
-                if any(ch.isspace() or ch in "\"'" for ch in s):
-                    raise ValidationFailed(
-                        f"lang: expected a language code such as 'en', got {one!r}"
-                    )
-                out.append(f"lang:{s}")
+                out.append(f"lang:{language_code(one, 'lang')}")
     has_attachment = filters.get("has_attachment")
     if has_attachment is True:
         out.append("has:attachment")
@@ -206,26 +201,7 @@ def _filter_tokens(filters: dict[str, Any]) -> list[str]:
         raise ValidationFailed(
             f"from_me: expected true, false or null, got {from_me!r}"
         )
-    return out
-
-
-def _quote_value(v: Any, key: str) -> str:
-    """Wrap a free-form filter value in double quotes so the DSL tokenizer
-    treats it as a single token.
-
-    Without this, a value like 'alice OR account:other' would tokenize into
-    three tokens and inject an extra `account:` operator, bypassing the
-    requested scope. Embedded quotes and newlines have no useful meaning for
-    substring filters and are stripped — the DSL has no escape syntax.
-
-    A value with nothing left after stripping is refused: `key:""` parses as
-    the free-text token `key:`, so the filter would vanish and a filter-only
-    request would become a text search.
-    """
-    quoted = quoted_filter_value(v)
-    if quoted is None:
-        raise ValidationFailed(f"{key}: value is empty once its quotes are removed")
-    return quoted
+    return out + exclusion_tokens(filters)
 
 
 #: One ASCII token, checked before ``strptime``. A date is emitted unquoted

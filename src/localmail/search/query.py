@@ -15,12 +15,23 @@ Supported operators (all optional, in any order, anywhere in the query):
 Anything not matched by an operator becomes free-text (joined with spaces,
 preserved in encounter order). The free text keeps web-search syntax for the
 lexical arms (#419): ``"quoted phrase"``, ``OR`` (any case), ``-excluded``.
+A dash in front of an operator that takes text leaves that mail out:
+``-from:STR``, and so on for ``to``, ``subject``, ``label``, ``account``,
+``folder``, ``attachment_name`` and ``lang`` (#498). In front of ``after:``,
+``before:``, ``has:``, ``account_id:``, ``folder_id:`` or ``from_me:`` it is
+refused (#496).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+
+from localmail.search.text_filters import (
+    EXCLUDABLE_OPERATORS,
+    MAX_EXCLUSIONS,
+    Exclusion,
+)
 
 
 class QueryParseError(ValueError):
@@ -43,6 +54,8 @@ class SearchFilters:
     label: str | None = None
     languages: list[str] | None = None
     attachment_name_substr: str | None = None
+    #: ``-from:alice`` and the like: mail each names is left out (#498).
+    excluded: tuple[Exclusion, ...] = ()
     #: Keep only mail the user sent (``True``) or only the rest (``False``).
     #: The rule is ``sender_identity.FROM_ME_SQL`` (#493).
     from_me: bool | None = None
@@ -238,6 +251,18 @@ _FIXED_SHAPE_OPERATORS = frozenset(
     {"after", "before", "has", "account_id", "folder_id", "from_me"})
 
 
+def _parse_language(value: str) -> str:
+    normalized = value.strip().lower()
+    if not normalized:
+        raise QueryParseError("lang: empty value not allowed")
+    return normalized
+
+
+def is_language_code(value: str) -> bool:
+    """Whether ``value`` could be in ``messages.body_lang`` (ISO 639-1)."""
+    return len(value) == 2 and value.isascii() and value.isalpha()
+
+
 def _parse_id(value: str, field_name: str) -> int:
     # ASCII digits only, like the wire's parse_int_id: bare int() also takes
     # " 7", "+7", "-1", "1_0" and non-ASCII digits such as "\u0663".
@@ -286,6 +311,88 @@ def _parse_flag(
     return wanted
 
 
+#: The two-valued operators and their value tables. Only these have an
+#: opposite a refusal can name.
+_FLAG_VALUES: dict[str, dict[str, bool]] = {
+    "has": _HAS_VALUES, "from_me": _FROM_ME_VALUES}
+
+#: Written before a free-text term, this excludes it (``_is_exclusion``).
+_NEGATION = "-"
+
+
+def _negation_refusal(op: str, value: str) -> str:
+    """The message for ``-<op>:<value>``: the operator, and for a two-valued
+    one the form that says what the dash was meant to (#496)."""
+    refusal = f"{op}: cannot be negated with a leading {_NEGATION!r}"
+    values = _FLAG_VALUES.get(op)
+    if values is None:
+        return refusal
+    # An unknown or empty value sets neither, so both forms are named.
+    negated = values.get(value.lower())
+    forms = [f"{op}:{v}" for v, sets in values.items() if sets is not negated]
+    return f"{refusal}; write {' or '.join(forms)}"
+
+
+def _parse_negated(tok: str, raw: str) -> Exclusion | None:
+    """Read ``-op:value``: an exclusion, a refusal, or ``None`` when the
+    token is not a negated operator.
+
+    An operator that takes text excludes (#498). One with a fixed shape is
+    refused (#496), and so is a text one behind two dashes, which websearch
+    reads as *requiring* the word. As free text any of them is split at the
+    colon by ``websearch_to_tsquery`` (``!'from' & 'alice'``), so the word to
+    exclude is required, with a 200, where a filter is to be honoured or
+    refused (#364, #378).
+
+    Only dashes outside quotes negate: ``"-from:alice"`` is a phrase, and
+    ``-"-from:alice"`` excludes that phrase. An empty value is refused, unlike
+    ``subject: meeting`` (#378), which as text still asks for roughly the
+    right mail: ``-from: alice`` as text requires "alice". So is a language no
+    message can have: ``-lang:german`` would exclude nothing, unseen, where
+    ``lang:german`` visibly finds nothing.
+    """
+    dashes = len(raw) - len(raw.lstrip(_NEGATION))
+    op, sep, value = tok[dashes:].partition(":")
+    op = op.lower()
+    if not dashes or not sep:
+        return None
+    if op in _FIXED_SHAPE_OPERATORS:
+        raise QueryParseError(_negation_refusal(op, value))
+    if op not in EXCLUDABLE_OPERATORS:
+        return None
+    if not value.strip():
+        raise QueryParseError(
+            f"{op}: empty value not allowed after a leading {_NEGATION!r};"
+            f" write {_NEGATION}{op}:VALUE without a space")
+    if op == "lang":
+        value = _parse_language(value)
+        if not is_language_code(value):
+            raise QueryParseError(
+                f"lang: expected a two-letter code such as 'de', got {value!r}")
+    if dashes > 1:
+        raise QueryParseError(
+            f"{op}: more than one leading {_NEGATION!r} does not exclude;"
+            f" write {_NEGATION}{op}:{value}")
+    return Exclusion(op, value)
+
+
+def _reject_or_beside_exclusion(
+    left: Exclusion | str | None, right: Exclusion | str,
+) -> None:
+    """Refuse ``OR`` next to an exclusion, given two neighbouring tokens.
+
+    An exclusion holds for the whole query, so it cannot be one alternative of
+    an ``OR``; and once it is lifted out, the ``OR`` left behind is a word the
+    mail must contain. The positive operators still do that (#500).
+    """
+    for one, other in ((left, right), (right, left)):
+        if isinstance(one, Exclusion) and isinstance(other, str) and _is_or(other):
+            raise QueryParseError(
+                f"{one.op}: {_NEGATION}{one.op}: applies to the whole query and"
+                " cannot be joined with OR; to search for the word, quote it:"
+                ' "or"')
+
+
 def _reject_unstorable(tok: str) -> None:
     """Refuse a token Postgres cannot take as text, naming its operator (#377).
 
@@ -308,7 +415,7 @@ def _reject_unstorable(tok: str) -> None:
             return
         except UnicodeEncodeError as exc:
             problem = f"a lone surrogate (U+{ord(tok[exc.start]):04X})"
-    op = tok.partition(":")[0].lower() if ":" in tok else ""
+    op = tok.partition(":")[0].lower().lstrip(_NEGATION) if ":" in tok else ""
     field_name = op if op in _OPERATORS else "query"
     raise QueryParseError(f"{field_name}: contains {problem}, which cannot be searched")
 
@@ -317,9 +424,13 @@ def parse_query(query: str) -> ParsedQuery:
     """Decompose a query string into free text + structured filters.
 
     Raises ``QueryParseError`` for a malformed date or id, an empty ``lang:``
-    or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), an unknown or
-    contradictory ``has:`` or ``from_me:``, and a NUL or lone surrogate anywhere in the query.
-    An empty text operator (``subject:``) stays free text.
+    or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), a fixed-shape
+    operator negated with a leading dash, a text one negated with two or with
+    no value, a negated ``lang:`` that is no language code, an exclusion next
+    to an ``OR``, more than ``MAX_EXCLUSIONS`` exclusions, an unknown or
+    contradictory ``has:`` or ``from_me:``, and a NUL or lone surrogate
+    anywhere in the query. An empty text operator (``subject:``) stays free
+    text.
     """
     free_parts: list[str] = []
     f_account_names: list[str] = []
@@ -331,17 +442,26 @@ def parse_query(query: str) -> ParsedQuery:
     f_has_attachment: bool | None = None
     f_from_me: bool | None = None
     f_languages: list[str] = []
+    f_excluded: list[Exclusion] = []
+    previous: Exclusion | str | None = None
 
     for tok, raw in _tokenize(query):
         _reject_unstorable(tok)
+        exclusion = _parse_negated(tok, raw)
+        _reject_or_beside_exclusion(previous, exclusion or raw)
+        previous = exclusion or raw
+        if exclusion is not None:
+            if len(f_excluded) == MAX_EXCLUSIONS:
+                raise QueryParseError(
+                    f"query: at most {MAX_EXCLUSIONS} exclusions such as"
+                    " -from: are allowed")
+            f_excluded.append(exclusion)
+            continue
         if ":" in tok:
             op, _, value = tok.partition(":")
             op_l = op.lower()
             if op_l == "lang":
-                normalized = value.strip().lower()
-                if not normalized:
-                    raise QueryParseError("lang: empty value not allowed")
-                f_languages.append(normalized)
+                f_languages.append(_parse_language(value))
                 continue
             if op_l in _FIXED_SHAPE_OPERATORS and not value:
                 raise QueryParseError(f"{op_l}: empty value not allowed")
@@ -370,10 +490,10 @@ def parse_query(query: str) -> ParsedQuery:
                     f_before = _parse_date(value, "before")
                 elif op_l == "has":
                     f_has_attachment = _parse_flag(
-                        "has", _HAS_VALUES, value, f_has_attachment)
+                        op_l, _FLAG_VALUES[op_l], value, f_has_attachment)
                 elif op_l == "from_me":
                     f_from_me = _parse_flag(
-                        "from_me", _FROM_ME_VALUES, value, f_from_me)
+                        op_l, _FLAG_VALUES[op_l], value, f_from_me)
                 continue
         # A spaced dash is a separator ("Order confirmation - Qantas"), but
         # websearch_to_tsquery reads it as negating the next word (#419).
@@ -394,6 +514,7 @@ def parse_query(query: str) -> ParsedQuery:
         label=f_label,
         languages=f_languages or None,
         attachment_name_substr=f_attachment_name,
+        excluded=tuple(f_excluded),
         from_me=f_from_me,
     )
     return ParsedQuery(free_text=" ".join(free_parts), filters=filters)

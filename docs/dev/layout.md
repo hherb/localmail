@@ -87,6 +87,8 @@ src/localmail/
     accounts.py, messages.py, attachments.py, browse.py, browse_cursor.py
     search.py       # run_search: the /v1/search + MCP search gate
     search_cursor.py # pool / keyset cursor codec + resolve_cursor_plan (#308, #327)
+    filter_values.py # pure: a structured filter value as one query token,
+                    #   and the not_… exclusion filters (#498)
     search_projection.py # pure: HIT_FIELDS / fields_error / project_hit (slice E)
     search_response.py # SearchResponse + search_response: the one /v1/search
                     #   response constructor, refusing a mock page (#358)
@@ -170,6 +172,8 @@ src/localmail/
     arm_attachment_text.py # arm 5: tsvector FTS over attachment chunks (#475)
     attachment_hits.py # the date walk's snippet for an attachment-only hit
     retrieval_plan.py # PREPARE_RETRIEVAL + jit off: how retrieval is planned
+    text_filters.py # pure: the text filters' SQL, each and its exact
+                    #   complement for -from: and the like (#498)
     sender_identity.py # pure: FROM_ME_SQL / SENDER_KEY_SQL / is_from_me +
                     #   fetch_my_addresses — the one "the user sent this"
                     #   rule, filter and hit flag alike (#493)

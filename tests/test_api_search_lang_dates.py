@@ -102,7 +102,7 @@ def test_a_lang_value_is_still_trimmed_and_lowercased():
 
 @pytest.mark.parametrize("key", ["from", "to", "subject"])
 def test_a_value_that_is_empty_once_its_quotes_are_stripped_is_refused(key):
-    """``_quote_value`` strips embedded quotes, so ``'"'`` became ``subject:""``,
+    """``quote_value`` strips embedded quotes, so ``'"'`` became ``subject:""``,
     which parses as the free-text token ``subject:``. The filter vanished and
     a filter-only request became a text search (#366 review)."""
     with pytest.raises(ValidationFailed, match=f"{key}: value is empty"):

@@ -35,6 +35,7 @@ from localmail.db import open_pool
 from localmail.search.pool_entry import PoolEntry
 from localmail.search.query import parse_query
 from localmail.search.searcher import SearchPage, Searcher
+from tests._resolved_query import resolved
 
 
 class _E:
@@ -236,7 +237,7 @@ def test_continue_page_reads_the_pool_s_sort_rather_than_assuming_rank(searcher)
     a future dispatch change silently wrong.
     """
     searcher._cache.put("tok-date", PoolEntry(
-        parsed=parse_query("needle"), hydrated=[], scores=[],
+        parsed=resolved(parse_query("needle")), hydrated=[], scores=[],
         page_size=5, candidates_per_arm=50, rerank_pool_size=20,
         user_id=None, sort="date", sort_order="desc",
         first_page=1, excluded_ids=frozenset(),
@@ -260,7 +261,7 @@ def test_grow_pool_reads_the_pool_s_sort_rather_than_assuming_rank(searcher):
     returned page must report.
     """
     searcher._cache.put("tok-grow-date", PoolEntry(
-        parsed=parse_query("needle"), hydrated=[], scores=[],
+        parsed=resolved(parse_query("needle")), hydrated=[], scores=[],
         page_size=5, candidates_per_arm=2, rerank_pool_size=20,
         user_id=1, sort="date", sort_order="desc",
         first_page=1, excluded_ids=frozenset(),
@@ -277,7 +278,7 @@ def test_grow_pool_keeps_the_pool_s_sort_order(searcher):
     tell a carried value from a hardcoded default.
     """
     searcher._cache.put("tok-grow-asc", PoolEntry(
-        parsed=parse_query("needle"), hydrated=[], scores=[],
+        parsed=resolved(parse_query("needle")), hydrated=[], scores=[],
         page_size=5, candidates_per_arm=2, rerank_pool_size=20,
         user_id=1, sort="rank", sort_order="asc",
         first_page=1, excluded_ids=frozenset(),
@@ -292,7 +293,7 @@ def test_a_pool_exhausted_at_the_cap_reports_the_pool_s_sort(searcher):
     have served, so it must report that pool's ordering and not a default."""
     cfg = searcher.config
     searcher._cache.put("tok-capped", PoolEntry(
-        parsed=parse_query("needle"), hydrated=[], scores=[],
+        parsed=resolved(parse_query("needle")), hydrated=[], scores=[],
         page_size=5, candidates_per_arm=cfg.candidates_per_arm_max,
         rerank_pool_size=20,
         user_id=1, sort="date", sort_order="desc",

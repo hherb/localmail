@@ -24,6 +24,9 @@ from localmail.header_block import (
     parse_header_block,
     prefix_is_truncated,
 )
+from localmail.search.sender_identity import (
+    SENDER_KEY_SQL, fetch_my_addresses, is_from_me,
+)
 
 logger = logging.getLogger("localmail.api.messages")
 
@@ -64,12 +67,14 @@ def get_message(
             SELECT m.id, m.account_id, m.subject, m.from_addr, m.from_name,
                    m.to_addrs, m.cc_addrs, m.bcc_addrs, m.body_text, m.body_html,
                    m.attachments, m.date_sent,
-                   a.name AS account_name, a.email_address AS account_address
+                   a.name AS account_name, a.email_address AS account_address,
+                   {SENDER_KEY_SQL} AS sender_key
                    {header_col}
               FROM messages m
               JOIN accounts a ON a.id = m.account_id
              WHERE m.id = %(mid)s AND m.account_id = ANY(%(accounts)s)
-            """,  # noqa: S608 - header_col is a literal chosen by `wants_headers`
+            """,  # noqa: S608 - header_col is a literal chosen by `wants_headers`,
+            # SENDER_KEY_SQL a constant
             # PREFIX_READ_BYTES is the ceiling plus one, so a message that
             # continues past the ceiling comes back longer than it and
             # `prefix_is_truncated` can say so without a second query.
@@ -93,6 +98,8 @@ def get_message(
             (message_id,),
         )
         folder_rows = cur.fetchall()
+    my_addresses = fetch_my_addresses(
+        conn, allowed_account_ids=allowed_account_ids)
 
     attachments = row["attachments"]
     body_html = row["body_html"]
@@ -113,6 +120,9 @@ def get_message(
         "id": str(row["id"]),
         "subject": row["subject"],
         "from": _address(row["from_addr"], row["from_name"]),
+        # Repeats the From: header against the caller's accounts' addresses;
+        # not proof of who sent it (#493).
+        "from_me": is_from_me(row["sender_key"], my_addresses),
         "to": [_address(a, None) for a in (row["to_addrs"] or [])],
         "cc": [_address(a, None) for a in (row["cc_addrs"] or [])],
         "bcc": [_address(a, None) for a in (row["bcc_addrs"] or [])],

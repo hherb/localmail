@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, get_args
 
 from localmail.search.attachment_presence import HAS_ATTACHMENT_SQL
+from localmail.search.sender_identity import SENDER_KEY_SQL
 from localmail.search.sort_axes import SortOrder
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -115,6 +116,9 @@ ROW_SQL_TEMPLATE = (
     # Composed, never restated: the filter reads the same constant (#364).
     # It holds no braces, so the `.format` below leaves it alone.
     + HAS_ATTACHMENT_SQL
+    # The hit's `from_me` is decided from this key in Python (#493); it
+    # carries no parameter, so the statement's parameter order is unchanged.
+    + ", " + SENDER_KEY_SQL
     + """
               FROM messages m
              WHERE {where}

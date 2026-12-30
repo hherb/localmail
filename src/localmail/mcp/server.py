@@ -24,7 +24,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from psycopg_pool import ConnectionPool
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, Field, StrictBool
 
 from localmail.api.acl import allowed_account_ids
 from localmail.api.errors import NotFound, SearchCursorExpired, ValidationFailed
@@ -67,6 +67,7 @@ def _build_filters(
     attachment_name: str | None,
     has_attachment: bool | None,
     lang: str | list[str] | None,
+    from_me: bool | None,
 ) -> dict[str, Any]:
     """Compose the filter dict `tool_search` forwards to `run_search`.
 
@@ -84,6 +85,7 @@ def _build_filters(
         "attachment_name": attachment_name,
         "has_attachment": has_attachment,
         "lang": lang,
+        "from_me": from_me,
     }
     return {k: v for k, v in raw.items() if v is not None}
 
@@ -247,6 +249,15 @@ def build_mcp_server(
         lang: Annotated[str | list[str] | None, Field(description=(
             'Restrict to a detected body language by ISO 639-1 code '
             '(e.g. "en", "de", "ja"); a list matches any of them.'))] = None,
+        # Strict: the SDK's argument model is lax by default and would read
+        # "yes" and 1 as true, a filter the agent never stated (#493).
+        from_me: Annotated[StrictBool | None, Field(description=(
+            "True for only mail the user sent, False for only mail from "
+            "others; omit to match either. A message counts as sent by the "
+            "user when its sender address is the address of one of the "
+            "accounts you may read. It repeats the From: header, which "
+            "anyone can write, so it is not proof of who sent a message."))]
+            = None,
         smart: Annotated[bool, Field(description=(
             "Opt into an LLM query rewrite of the free-text query before "
             "searching (page 1 only): a richer vector query, synonym expansion "
@@ -281,6 +292,10 @@ def build_mcp_server(
         at all, which `sort_applied` cannot: a `sort="date"` you asked for
         and a `date` imposed on a textless query are the same value there.
         Use `rankable` if you tell a user why the ordering is what it is.
+        Each hit's `from_me` says whether its sender address is the address
+        of one of the accounts you may read, i.e. mail the user sent; pass
+        `from_me=false` to leave such mail out ("what did I receive?") or
+        `from_me=true` to see only it. It repeats the From: header.
         Page forward by calling again with the same `query` and filters plus
         the returned `next_cursor` in `cursor`, and leave `sort` and
         `sort_order` unset — the cursor carries the ordering it continues,
@@ -314,6 +329,7 @@ def build_mcp_server(
             attachment_name=attachment_name,
             has_attachment=has_attachment,
             lang=lang,
+            from_me=from_me,
         )
         try:
             return tools.tool_search(

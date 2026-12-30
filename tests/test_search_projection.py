@@ -29,7 +29,7 @@ def _result() -> SearchResult:
         subject="s", from_addr="a@b", from_name="A",
         date_sent=None, internal_date=None,
         snippet="the snippet", snippet_source="body",
-        attachment_filename=None, has_attachments=False,
+        attachment_filename=None, has_attachments=False, from_me=False,
         matched_chunk_id=None, matched_chunk_table="message_chunks",
     )
 
@@ -53,8 +53,8 @@ def test_hit_fields_are_exactly_the_hit_keys_plus_snippet() -> None:
 def test_hit_fields_order_is_the_documented_one() -> None:
     assert HIT_FIELDS == (
         "message_id", "account", "folder", "subject", "from", "to", "date",
-        "snippet_html", "has_attachments", "score", "matched_arms", "snippet",
-        "attachment_filename", "attachments", "date_local",
+        "snippet_html", "has_attachments", "from_me", "score", "matched_arms",
+        "snippet", "attachment_filename", "attachments", "date_local",
     )
 
 

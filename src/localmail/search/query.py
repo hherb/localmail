@@ -7,6 +7,7 @@ Supported operators (all optional, in any order, anywhere in the query):
     from:STR / from:"STR"     to:STR / to:"STR"
     subject:STR               label:STR
     attachment_name:STR       (a substring of any attachment's file name)
+    from_me:true / from_me:false   (mail the user sent, or the rest; #493)
     account:NAME              folder:STR / folder:"STR"
     after:YYYY-MM-DD          before:YYYY-MM-DD
     has:attachment / has:no-attachment
@@ -42,6 +43,13 @@ class SearchFilters:
     label: str | None = None
     languages: list[str] | None = None
     attachment_name_substr: str | None = None
+    #: Keep only mail the user sent (``True``) or only the rest (``False``).
+    #: The rule is ``sender_identity.FROM_ME_SQL`` (#493).
+    from_me: bool | None = None
+    #: The address keys that count as "me", resolved by the Searcher from the
+    #: caller's access list (``sender_identity.fetch_my_addresses``). ``None``
+    #: until then. Read by the ``from_me`` filter and by every hit's flag.
+    my_addresses: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -163,7 +171,7 @@ def term_groups(free_text: str) -> list[TermGroup]:
 _OPERATORS = {
     "from", "to", "subject", "after", "before", "has", "label",
     "account", "folder", "account_id", "folder_id", "lang",
-    "attachment_name",
+    "attachment_name", "from_me",
 }
 
 
@@ -226,7 +234,8 @@ def _tokenize(s: str) -> list[tuple[str, str]]:
 #: an empty or unparsable value is refused rather than kept as free text
 #: (#378). The text operators (``from:``, ``subject:``, …) are left out on
 #: purpose: ``subject: meeting`` and ``reply to: bob`` are ordinary queries.
-_FIXED_SHAPE_OPERATORS = frozenset({"after", "before", "has", "account_id", "folder_id"})
+_FIXED_SHAPE_OPERATORS = frozenset(
+    {"after", "before", "has", "account_id", "folder_id", "from_me"})
 
 
 def _parse_id(value: str, field_name: str) -> int:
@@ -250,9 +259,15 @@ def _parse_date(value: str, field_name: str) -> date:
 #: ``has:`` values and what each sets ``SearchFilters.has_attachment`` to.
 _HAS_VALUES: dict[str, bool] = {"attachment": True, "no-attachment": False}
 
+#: ``from_me:`` values and what each sets ``SearchFilters.from_me`` to (#493).
+_FROM_ME_VALUES: dict[str, bool] = {"true": True, "false": False}
 
-def _parse_has(value: str, current: bool | None) -> bool:
-    """Resolve one ``has:`` token against any earlier one in the same query.
+
+def _parse_flag(
+    op: str, values: dict[str, bool], value: str, current: bool | None,
+) -> bool:
+    """Resolve one two-valued operator token (``has:``, ``from_me:``) against
+    any earlier one in the same query.
 
     An unrecognised value used to vanish from the query entirely — not a
     filter, and not free text either — so ``has:attachments`` searched the
@@ -261,14 +276,13 @@ def _parse_has(value: str, current: bool | None) -> bool:
     removed.
     """
     key = value.lower()
-    if key not in _HAS_VALUES:
-        expected = " or ".join(repr(v) for v in _HAS_VALUES)
-        raise QueryParseError(f"has: expected {expected}, got {value!r}")
-    wanted = _HAS_VALUES[key]
+    if key not in values:
+        expected = " or ".join(repr(v) for v in values)
+        raise QueryParseError(f"{op}: expected {expected}, got {value!r}")
+    wanted = values[key]
     if current is not None and current != wanted:
-        raise QueryParseError(
-            "has: 'attachment' and 'no-attachment' contradict each other"
-        )
+        both = " and ".join(repr(v) for v in values)
+        raise QueryParseError(f"{op}: {both} contradict each other")
     return wanted
 
 
@@ -304,7 +318,7 @@ def parse_query(query: str) -> ParsedQuery:
 
     Raises ``QueryParseError`` for a malformed date or id, an empty ``lang:``
     or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), an unknown or
-    contradictory ``has:``, and a NUL or lone surrogate anywhere in the query.
+    contradictory ``has:`` or ``from_me:``, and a NUL or lone surrogate anywhere in the query.
     An empty text operator (``subject:``) stays free text.
     """
     free_parts: list[str] = []
@@ -315,6 +329,7 @@ def parse_query(query: str) -> ParsedQuery:
     f_from = f_to = f_subject = f_label = f_attachment_name = None
     f_after = f_before = None
     f_has_attachment: bool | None = None
+    f_from_me: bool | None = None
     f_languages: list[str] = []
 
     for tok, raw in _tokenize(query):
@@ -354,7 +369,11 @@ def parse_query(query: str) -> ParsedQuery:
                 elif op_l == "before":
                     f_before = _parse_date(value, "before")
                 elif op_l == "has":
-                    f_has_attachment = _parse_has(value, f_has_attachment)
+                    f_has_attachment = _parse_flag(
+                        "has", _HAS_VALUES, value, f_has_attachment)
+                elif op_l == "from_me":
+                    f_from_me = _parse_flag(
+                        "from_me", _FROM_ME_VALUES, value, f_from_me)
                 continue
         # A spaced dash is a separator ("Order confirmation - Qantas"), but
         # websearch_to_tsquery reads it as negating the next word (#419).
@@ -375,5 +394,6 @@ def parse_query(query: str) -> ParsedQuery:
         label=f_label,
         languages=f_languages or None,
         attachment_name_substr=f_attachment_name,
+        from_me=f_from_me,
     )
     return ParsedQuery(free_text=" ".join(free_parts), filters=filters)

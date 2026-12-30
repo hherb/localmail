@@ -37,7 +37,7 @@ OPT_IN_FIELDS: tuple[str, ...] = (
 #: here), then ``OPT_IN_FIELDS``.
 HIT_FIELDS: tuple[str, ...] = (
     "message_id", "account", "folder", "subject", "from", "to", "date",
-    "snippet_html", "has_attachments", "score", "matched_arms",
+    "snippet_html", "has_attachments", "from_me", "score", "matched_arms",
 ) + OPT_IN_FIELDS
 
 _SNIPPET_ALIAS_OF = "snippet_html"

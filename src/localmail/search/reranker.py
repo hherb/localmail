@@ -27,7 +27,10 @@ def _build_fastembed_inner(cfg: SearchConfig) -> Any:
     """Lazily import + construct the underlying fastembed reranker."""
     from fastembed.rerank.cross_encoder import TextCrossEncoder  # noqa: WPS433
 
-    return TextCrossEncoder(model_name=cfg.reranker_model)
+    return TextCrossEncoder(
+        model_name=cfg.reranker_model,
+        cache_dir=str(cfg.fastembed_cache_dir) if cfg.fastembed_cache_dir else None,
+    )
 
 
 class FastEmbedReranker:

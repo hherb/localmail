@@ -160,8 +160,10 @@ localmail sync --account horst-gmail --limit-per-folder 10
         <h3>Compute embeddings.</h3>
         <pre><code>localmail embed-backfill</code></pre>
         <p>Drains the embedding queue, then the language-detection queue.
-        First run downloads ~250 MB of model weights to
-        <code>~/.cache/fastembed/</code>.</p>
+        First run downloads ~1.2 GB of model weights into the system temp
+        directory. To keep them across reboots, first set
+        <code>fastembed_cache_dir = "~/.cache/fastembed"</code> under
+        <code>[search]</code> in <code>config.toml</code>.</p>
       </li>
 
       <li>

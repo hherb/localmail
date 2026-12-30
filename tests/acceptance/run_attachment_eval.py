@@ -24,7 +24,7 @@ via that script's own entry-point).
 Prerequisites:
   - A running Postgres reachable at the DSN.
   - The fastembed model must be installed/cached (google/embeddinggemma-300m
-    by default). First run downloads ~250 MB; subsequent runs use the cache.
+    by default). First run downloads ~1.2 GB; subsequent runs use the cache.
   - Apply migrations via `uv run localmail init-db` or pass --dsn to a
     freshly-migrated test DB (the script calls apply_migrations automatically).
   - Optional: install the [extraction] uv extra for docling OCR support.

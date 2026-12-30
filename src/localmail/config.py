@@ -275,6 +275,13 @@ class ServeConfig(BaseModel):
     # explicitly to pin the socket location (e.g. `/run/localmail`).
     runtime_dir: str = ""
 
+    @field_validator("runtime_dir")
+    @classmethod
+    def _expand_runtime_dir(cls, v: str) -> str:
+        # Not resolved: a Unix socket path has a short length limit, and
+        # resolving can lengthen it (macOS: /tmp -> /private/tmp).
+        return os.path.expanduser(v)
+
     @field_validator("session_signing_key", "state_signing_key")
     @classmethod
     def _validate_signing_key(cls, v: str) -> str:

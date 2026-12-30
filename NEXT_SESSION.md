@@ -3,7 +3,7 @@
 > **Status as of 2026-12-30 (session 113: #493, the `from_me` field and
 > filter).** `main` is **`849152e`** (#492, the session 112 handoff). **PR
 > #494 is open**, on `feat/493-from-me`: the feature, its docs and this
-> handoff. CI is green on both Pythons at `a208e00`, its last code commit.
+> handoff. Its last code commit is `360a2d3`.
 >
 > **The DGX runs `c9484cc`** (`api_minor` 8). Its tree is at `849152e`, which
 > differs in docs only, so nothing was restarted. **#494 is not deployed
@@ -45,6 +45,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 | `018d768` | the feature and its tests |
 | `112ce68` | README, MCP guide, manual, CLAUDE.md; two tests a mutation run asked for |
 | `a208e00` | what the review found, below |
+| `360a2d3` | a Gmail address is read the way Gmail reads it, below |
 | after it | this handoff |
 
 - **What it adds:** `from_me` (true or false) on every search hit, every
@@ -75,16 +76,26 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
     stores the IMAP folder flags (`mailboxes.flags`, `\Sent` included
     where the server reports it), so a Sent-folder check is possible, just
     not built.
+- **The first cut marked 39 of your 40,314 DGX messages, and you caught
+  it.** The account is stored as `horst.herb@gmail.com`; Gmail writes the
+  same mailbox's sent mail as `horstherb@gmail.com`. The rule compared the
+  two spellings exactly, so none of the 3,380 messages in `[Gmail]/Sent
+  Mail` was marked. Fixed in `360a2d3`: for `gmail.com` and
+  `googlemail.com` only, the dots before the `@` and a `+suffix` are
+  dropped before comparing. **3,508 messages are marked now**, among them
+  every message in the Sent folder. The other 128 are not in the Sent
+  folder; what they are was not looked at.
 - **The review also found #496** (filed, not changed): `-from_me:true` and
   `-has:attachment` are read as free text, so the search runs unfiltered.
   It was so before this PR for `has:`.
-- **Measured on the live DGX archive, read-only** (40,311 messages, 39 of
-  them from the user): the date page takes 1.7 ms unfiltered, 1.6 ms with
-  `from_me:false` and 76 ms with `from_me:true`, which reads the whole
-  archive to fill a page. There is no index for it.
-- **Verification (DGX):** 5,397 passed, 2 skipped; mypy no issues in 179
-  files; CI green on both Pythons; 32 mutations of the change, each caught
-  (two needed a new test first).
+- **Measured on the live DGX archive, read-only** (40,314 messages, 3,508
+  of them from the user): the date page takes 0.6 ms unfiltered, 1.3 ms
+  with `from_me:false` and 3.5 ms with `from_me:true`. With addresses that
+  match nothing, `from_me:true` reads the whole archive: 55 ms. There is no
+  index for it.
+- **Verification (DGX):** 5,402 passed, 2 skipped; mypy no issues in 179
+  files; CI green on both Pythons; 39 mutations of the change, each caught
+  (three needed a new test first).
 - **Not done:** a `localmail search` flag (the operator works in the query
   text); more than one address per account; a Sent-folder check.
 
@@ -105,9 +116,10 @@ DGX. Details are in CLAUDE.md and
   under "Exact commands"), then remove the `from-me` worktree.
 - **Acceptance:** `/v1/version` reports `api_minor` 9 and the merge commit
   as `build_hash`. A search with `{"filters": {"from_me": false}}` returns
-  no hit whose `from_me` is true. `{"query": "", "filters": {"from_me":
-  true}}` returns about 39 hits (the count on 2026-12-30). No WARNING or
-  ERROR in either journal after the restart.
+  no hit whose `from_me` is true. Paging `{"query": "", "filters":
+  {"from_me": true}}` to the end returns about 3,508 hits (the count on
+  2026-12-30). The Sent-folder check under "Exact commands" prints 0 for
+  every account. No WARNING or ERROR in either journal after the restart.
 - **Then tell kastellan** (yours): it can raise its minimum `api_minor` to
   9, pass the filter through, read the served field and drop its own
   `/v1/accounts` request (hherb/kastellan PR 1149's workaround).
@@ -159,8 +171,9 @@ DGX. Details are in CLAUDE.md and
 ### 4. **Other candidates**
 - **#496** (a negated operator such as `-from_me:true` is free text;
   decide whether to refuse or honour it).
-- **From #493, none filed:** an index for `from_me:true` if 76 ms on 40k
-  messages matters (`lower(btrim(from_addr, …))`, next free migration);
+- **From #493, none filed:** an index for `from_me:true` if 55 ms on 40k
+  messages for an archive with no sent mail matters (on
+  `sender_identity.SENDER_KEY_SQL`, next free migration);
   a Sent-folder check from `mailboxes.flags`; more than one address per
   account.
 - **#485** (attached mails and nested `mixed` parts are stored empty; needs a
@@ -272,17 +285,19 @@ In this list #477 is merged; on the Mac it is not deployed yet.
 00000000a. **A default search hit has one more key, `from_me`** (#494). A
           client that refuses unknown keys in a hit would fail. The desktop
           GUI ignores them; kastellan was not checked.
-00000000b. **`from_me:true` with no query text reads the whole archive**
-          when little of it is sent mail: 76 ms on the DGX (39 of 40,311
-          messages). The Mac, three times the size, was not measured.
-          `from_me:false`, the case kastellan needs, costs nothing
-          measurable.
-00000000c. **Only 39 DGX messages are from the user.** Why so few was not
-          looked into (the Sent folders may not be synced there). It does
-          not affect leaving sent mail out of a search.
+00000000b. **`from_me:true` with no query text reads the whole archive
+          when nothing matches**: 55 ms on the DGX. With your sent mail
+          marked it takes 3.5 ms. The Mac was not measured.
+00000000c. **On the Mac, run the Sent-folder check after the deploy**
+          (under "Exact commands"). `hherb-dmc` and the other accounts
+          there were never compared with the mail they send. A non-zero
+          count means that account sends under an address other than its
+          stored one, and the fix is then the stored address, or support
+          for several addresses per account.
 00000000d. **Mail sent under an alias is not marked**: an account has one
-          address. And the flag repeats the `From:` header, so forged mail
-          is marked.
+          address, and only Gmail's own spellings (dots, `+suffix`,
+          `googlemail.com`) are folded. And the flag repeats the `From:`
+          header, so forged mail is marked.
 00000000e. **`localmail search --format json` now prints every account's
           address** under `query.filters.my_addresses`. Operator-only.
 00000000f. **Each `/v1/messages` and `/v1/changes` page and each message
@@ -446,12 +461,29 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 # The first cargo build there takes about 40 s. The app itself needs a display.
 # The test database is localmail_test in the localmail-pg container (port 5532).
 
+# Sent-folder check (#493, read-only): mail in a \Sent-flagged folder that
+# from_me does not mark, per account. Expect 0 everywhere. Run it where the
+# code is #494 or later (on the DGX: the deployment tree after the deploy).
+uv run --no-sync python - <<'PY'
+import pathlib, tomllib, psycopg
+from localmail.search.sender_identity import FROM_ME_SQL, fetch_my_addresses
+dsn = tomllib.loads((pathlib.Path.home() / ".config/localmail/config.toml").read_text())["database"]["dsn"]
+in_sent = ("EXISTS (SELECT 1 FROM message_labels ml JOIN mailboxes mb ON mb.id = ml.mailbox_id"
+           " WHERE ml.message_id = m.id AND '\\Sent' = ANY(mb.flags))")
+with psycopg.connect(dsn, options="-c default_transaction_read_only=on") as c:
+    mine = list(fetch_my_addresses(c, allowed_account_ids=None))
+    for row in c.execute(f"SELECT a.name, count(*) FILTER (WHERE {in_sent}), count(*) FILTER (WHERE {FROM_ME_SQL}),"
+                         f" count(*) FILTER (WHERE {in_sent} AND NOT {FROM_ME_SQL})"
+                         " FROM messages m JOIN accounts a ON a.id = m.account_id GROUP BY a.name", [mine, mine]):
+        print("account, in Sent, from_me, in Sent but unmarked:", row)
+PY
+
 # Load before trusting any timing; no other LOCALMAIL pytest may be running.
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5397 passed, 2 skipped (session 113, on #494, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
-# Faster (0:37 on the DGX with 12, on #491; 1:17 to 1:36 with 8 on #494, at load 2.5 to 6):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5402 passed, 2 skipped (session 113, on #494, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+# Faster (0:37 on the DGX with 12, on #491; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N). Never two on one. Drop the databases and their

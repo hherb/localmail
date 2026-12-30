@@ -91,7 +91,7 @@ def _result(*, has_attachments: bool, attachment_filename: str | None) -> Search
         date_sent=None, internal_date=None,
         snippet="", snippet_source="body",
         attachment_filename=attachment_filename, has_attachments=has_attachments,
-        matched_chunk_id=None, matched_chunk_table="message_chunks",
+        from_me=False, matched_chunk_id=None, matched_chunk_table="message_chunks",
     )
 
 
@@ -218,6 +218,8 @@ def test_a_message_deleted_before_hydration_is_dropped_not_faked(
 
     searcher = Searcher(pool=MagicMock(), cfg=SearchConfig(), embeddings=None,
                         reranker=None, rewriter=None)
-    hydrated = searcher._hydrate(db_conn, [hit(ids["ticket"]), hit(gone), hit(ids["lunch"])])
+    hydrated = searcher._hydrate(
+        db_conn, [hit(ids["ticket"]), hit(gone), hit(ids["lunch"])],
+        my_addresses=())
     assert [item["fused"].message_id for item in hydrated] == [ids["ticket"], ids["lunch"]]
     assert all(item["msg"] for item in hydrated)

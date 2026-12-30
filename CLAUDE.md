@@ -1012,6 +1012,9 @@ src/localmail/
     arm_attachment_text.py # arm 5: tsvector FTS over attachment chunks (#475)
     attachment_hits.py # the date walk's snippet for an attachment-only hit
     retrieval_plan.py # PREPARE_RETRIEVAL + jit off: how retrieval is planned
+    sender_identity.py # pure: FROM_ME_SQL / SENDER_KEY_SQL / is_from_me +
+                    #   fetch_my_addresses — the one "the user sent this"
+                    #   rule, filter and hit flag alike (#493)
 migrations/         # 0001_init.sql … 0040_attachment_chunks_fts.sql
 gui/                # Tauri 2 + Svelte 5 desktop client (see gui/README.md and
                     #   "Desktop GUI admin mode" below); Rust in gui/src-tauri
@@ -1032,6 +1035,7 @@ tests/
   _pool_leaks.py    # pool seams + the rules that keep them patched (#321)
   _snippet_width_rules.py # AST rule: no hand-written snippet-width check (#390)
   _search_response_fakes.py # real search_response(...) pages for MCP fakes (#358)
+  _resolved_query.py # a parsed query with its "me" addresses resolved (#493)
   _attachment_text_corpus.py # seeded archive for the #475 keyword tests
   _fake_google_oauth.py, _attachment_corpus.py
   _eml.py           # MIME fixture builders (no .eml files on disk)
@@ -4509,6 +4513,7 @@ for the full design.
     can be permitted that the hit never carries.
   - **`snippet` is selectable only.** The default response stays
     byte-identical, which is why `snippet_html` keeps its misleading name.
+    (**Since #493** a default hit also carries `from_me`.)
   - **The width is per page, not per pool.** `_build_results` builds snippets
     from the full cached source text, so a continuation takes its own width
     with no re-retrieval. `_build_results`' `snippet_width` is keyword-only
@@ -7601,6 +7606,117 @@ for the full design.
   (#225); and the safe-horizon precondition above is undocumented on the
   `since` path too (#227).
 
+- **Mail the user sent is marked, and a search can filter on it (#493,
+  `api_minor` 9).** Every search hit, `/v1/messages` and `/v1/changes` row and
+  message detail carry `from_me`; `filters.from_me` and the DSL operator
+  `from_me:true|false` keep one side. Asked for by kastellan, whose model
+  listed invoices the user had sent as received ones.
+  - **The rule is the pure
+    [src/localmail/search/sender_identity.py](src/localmail/search/sender_identity.py):**
+    the sender's address equals the address of one of the caller's accounts,
+    case and surrounding white space ignored. A message with no sender is
+    `false`. It repeats the `From:` header and proves nothing; README, the
+    MCP guide and the published tool description say so.
+  - **"The caller's accounts" are the accounts the calling localmail user is
+    granted** (operator ruling: "all accounts belonging to the same localmail
+    user"), decided in one function, `fetch_my_addresses(conn, *,
+    allowed_account_ids)`. So a restricted key learns nothing about accounts
+    it cannot see, and another user's account is not "me". `None` (the CLI,
+    which has no user) means every account; an empty list is a real list and
+    yields nothing. The parameter has no default (#234's shape). The listing
+    passes its access list, **not** the `account_ids` filter: narrowing a
+    listing does not make the caller's other accounts somebody else's.
+  - **Both sides are normalised by Postgres with one expression**
+    (`address_key_sql`: `lower(btrim(x, E' \t\n\r'))`, then the Gmail
+    reduction below), then compared for plain equality. The filter does that in SQL (`FROM_ME_SQL`, one
+    parameter, never NULL so `NOT` is the complement). The field does it in
+    Python (`is_from_me`) over the key each row's SELECT returns
+    (`SENDER_KEY_SQL`). Python never trims or lower-cases an address, so the
+    two cannot differ on `lower()` for a non-ASCII address; a differential
+    test binds them.
+    - **The field is not `FROM_ME_SQL` in the SELECT list**, because that
+      fragment has a parameter, and a SELECT-list parameter moves ahead of
+      every WHERE parameter in `compose_browse_sql` and
+      `compose_date_keyset_sql`, whose callers (plan tests, the EXPLAIN
+      harness) supply their own parameter lists.
+  - **A Gmail address is reduced to the mailbox it names**: no dots in the
+    local part, no `+suffix`, `googlemail.com` read as `gmail.com`. For
+    those two domains only: a Workspace domain, like any other, may give
+    `a.b` and `ab` to two people.
+    - **Found on the live DGX archive, after the first cut shipped to the
+      PR.** The account is stored as `horst.herb@gmail.com`; Gmail writes
+      the same mailbox's sent mail as `horstherb@gmail.com`. Exact
+      comparison marked 39 of 40,314 messages, and the first handoff
+      recorded that count as "not looked into". With the reduction: 3,508,
+      among them all 3,380 in `[Gmail]/Sent Mail`.
+    - **The check that would have caught it** is one query: messages in a
+      `\Sent`-flagged mailbox (`mailboxes.flags`) that the rule does not
+      mark, per account. 0 on the DGX now. Run it after a deploy on any
+      host; a non-zero count means an account sends under an address other
+      than its stored one (an alias), which the rule cannot know.
+    - The local part is everything before the **last** `@`, so a quoted
+      local part holding one stays whole. The domain pattern uses `[.]`
+      and is anchored; `gmailxcom` and `gmail.com.au` are not Gmail. Both
+      pinned.
+  - **The Searcher resolves the addresses onto the query**
+    (`SearchFilters.my_addresses`, like `accounts` from `account_names`), for
+    every search, since every hit reads them. The pool caches that query, so
+    continuation pages and a grown pool keep page 1's answer.
+    - `_filter_sql` **raises** when the filter is set and the addresses are
+      unresolved, and `searcher._my_addresses` raises instead of reading
+      `None` as "nobody": a skipped filter is an unfiltered 200 (#364), and
+      an empty set would mark every hit `false`.
+    - A test that puts a `PoolEntry` in the cache by hand and then grows it
+      must hand it `tests/_resolved_query.resolved(parse_query(…))`.
+      `PoolEntry` itself does not check this: `continue_page` needs no
+      addresses (the hydrated rows carry the flag), and 14 hand-built
+      entries would have had to change for a property only `grow_pool` reads.
+  - **`from_me:` is a fixed-shape operator** like `has:`: an empty or unknown
+    value and a `true`/`false` pair are refused (`query._parse_flag`, which
+    `has:` now shares). A structured `from_me` contradicting the query's
+    operator is therefore a 400 at `_gate_query`, ahead of the empty-ACL
+    short-circuit.
+  - **The wire field is `StrictBool`**, unlike `has_attachment`: lax `bool`
+    reads `"yes"` and `1` as true. `_filter_tokens` tests identity too, for
+    library callers. **The MCP tool's parameter is `StrictBool` as well**
+    (review of #494): the SDK's argument model is lax by default, and
+    through `call_tool` `"yes"` and `1` were accepted as true. Pinned through
+    `call_tool`. Its `has_attachment` is still lax, as before.
+  - **`from_me` is a default hit key**, the first since slice E, so "the
+    default response stays byte-identical" in that entry now means "apart
+    from keys a later `api_minor` adds". It sits after `has_attachments`.
+  - **`/v1/changes` rows carry it too**, which #493 did not ask for: one row
+    shape for both listings under one `api_minor`.
+  - **Each listing page and each detail costs one more small query** (the
+    accounts' addresses). `tests/test_api_browse.py`'s query counts say so
+    with `_ME_LOOKUPS`.
+  - **Measured on the live DGX archive, read-only** (40,314 messages, 3,508
+    from the user): the date page takes 0.6 ms unfiltered, 1.3 ms with
+    `from_me:false` and 3.5 ms with `from_me:true`. With addresses that
+    match nothing, `from_me:true` walks the whole archive: 55 ms. No index;
+    `SENDER_KEY_SQL` would be the expression to index (next free
+    migration).
+  - **Not done:** a `localmail search` flag (the operator works in the query
+    text); further addresses per account (aliases); a Sent-folder check
+    (**corrected in review:** #493 says localmail stores no folder role, and
+    the first cut of the docs repeated it; `mailboxes.flags` holds the IMAP
+    LIST flags, `\Sent` included where the server reports it, so such a
+    check is possible, just not built). The `--smart` rewriter never sets it.
+  - **"White space" is space, tab, CR and LF** (`_TRIM_CHARS_SQL`). An
+    address wrapped in U+00A0 or a form feed does not match; the filter and
+    the flag still agree, since both use the one expression.
+  - **`localmail search --format json` now prints `my_addresses`** (every
+    account's address, the CLI having no user) and `from_me` under
+    `query.filters`: it prints the parsed query as a whole. Operator-only.
+  - **`-from_me:true` is free text, not `from_me:false`**, like
+    `-has:attachment`: a negated operator is not an operator. That is
+    #496, which stays open.
+  - **39 mutations, each caught** (three needed a new test: unresolved
+    addresses read as nobody, the MCP tool's lax boolean, and the regex's
+    dot). **A mutation run whose database is gone reports every mutation as
+    surviving or, worse, as caught by nothing**: the database tests skip.
+    The harness now refuses a run that skipped anything.
+
 ## MCP server (search Phase 3)
 
 Remote, multi-user MCP server exposing the archive's read surface to AI
@@ -7627,7 +7743,7 @@ agents. Mounted into the existing `serve` FastAPI app at `/mcp` over
   to the token user's granted accounts).
   - `search(query="", sort=None|"rank"|"date", sort_order, limit, cursor,
     account_ids, folder_ids, date_from, date_to, from_addr, to, subject,
-    has_attachment, lang, smart)` — `query` optional and nullable (#364);
+    has_attachment, lang, from_me, smart)` — `query` optional and nullable (#364);
     hybrid search; `smart=true` runs the Phase-4 LLM rewrite (page 1) and the
     response `rewrite_skipped` reflects whether it happened; page by re-calling
     with `next_cursor`; a cursor-expired error means re-run without a cursor.

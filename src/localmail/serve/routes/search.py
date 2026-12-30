@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from localmail.api.acl import allowed_account_ids
 from localmail.api.errors import FeatureUnavailable, ValidationFailed
@@ -27,6 +27,9 @@ class SearchFiltersModel(BaseModel):
     date_from: str | None = None
     date_to: str | None = None
     has_attachment: bool | None = None
+    # Strict: lax `bool` reads "yes" and 1 as true, a filter the caller
+    # never stated. A non-boolean is the route class's 400 naming the field.
+    from_me: StrictBool | None = None
     # A list unions its languages; `_filter_tokens` always accepted one (#370).
     lang: str | list[str] | None = None
     from_: str | None = Field(default=None, alias="from")

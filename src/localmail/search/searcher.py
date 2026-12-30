@@ -84,6 +84,9 @@ from localmail.search.date_keyset import (
     needs_undated_top_up,
 )
 from localmail.search.attachment_presence import EMBEDDED_ENTRY_SQL, HAS_ATTACHMENT_SQL
+from localmail.search.sender_identity import (
+    SENDER_KEY_SQL, fetch_my_addresses, is_from_me,
+)
 
 
 def _msg_date(item: dict) -> datetime | None:
@@ -244,6 +247,21 @@ def _clamp_account_ids_to_acl(
 
 
 log = logging.getLogger("localmail.search.searcher")
+
+
+def _my_addresses(parsed: ParsedQuery) -> tuple[str, ...]:
+    """The "me" addresses ``Searcher.search`` resolved onto ``parsed``.
+
+    Raises when they are missing rather than reading that as "nobody": every
+    hit would then say ``from_me: false``, which looks like an answer (#493).
+    """
+    addresses = parsed.filters.my_addresses
+    if addresses is None:
+        raise RuntimeError(
+            "from_me: my_addresses is unresolved on this query;"
+            " Searcher.search resolves it before any hit is built"
+        )
+    return addresses
 
 
 def _safe_rerank(
@@ -488,6 +506,10 @@ class SearchResult:
     #: reason: it was derived from ``attachment_filename``, the matched
     #: chunk's source.
     has_attachments: bool
+    #: Whether the sender's address is one of the caller's accounts'
+    #: (``sender_identity``, #493). It repeats the ``From:`` header and
+    #: proves nothing. Defaultless for ``has_attachments``' reason.
+    from_me: bool
     matched_chunk_id: int | None
     matched_chunk_table: Literal["message", "message_chunks", "attachment_chunks"]
 
@@ -804,6 +826,21 @@ class Searcher:
         ids = list(found.values()) or [_NO_ACCOUNT_SENTINEL]
         return replace(parsed, filters=replace(parsed.filters, accounts=ids))
 
+    def _resolve_my_addresses(
+        self, conn: psycopg.Connection, parsed: ParsedQuery,
+        allowed_account_ids: list[int] | None,
+    ) -> ParsedQuery:
+        """Record whose addresses are "me" for this caller on ``parsed``.
+
+        Done for every search, filtered or not: each hit's ``from_me`` reads
+        it. The resolved query is what the pool caches, so continuation
+        pages and a grown pool keep the first page's answer (#493).
+        """
+        addresses = fetch_my_addresses(
+            conn, allowed_account_ids=allowed_account_ids)
+        return replace(
+            parsed, filters=replace(parsed.filters, my_addresses=addresses))
+
     def _date_keyset_search(
         self,
         conn: psycopg.Connection,
@@ -924,10 +961,11 @@ class Searcher:
             attachment_only = attachment_hits.fetch_attachment_only_matches(
                 conn, parsed, [int(row[0]) for row in page_rows])
         terms = parsed.semantic_text.split()
+        my_addresses = _my_addresses(parsed)
         results: list[SearchResult] = []
         for rank, (mid, account_id, subject, from_addr, from_name,
-                   date_sent, internal_date, has_attachments) in enumerate(
-                       page_rows, start=1):
+                   date_sent, internal_date, has_attachments,
+                   sender_key) in enumerate(page_rows, start=1):
             match = attachment_only.get(int(mid))
             results.append(SearchResult(
                 message_id=mid, account_id=account_id,
@@ -939,13 +977,15 @@ class Searcher:
                 snippet_source="header" if match is None else "attachment",
                 attachment_filename=None if match is None else match.filename,
                 has_attachments=has_attachments,
+                from_me=is_from_me(sender_key, my_addresses),
                 matched_chunk_id=None if match is None else match.chunk_id,
                 matched_chunk_table=("message" if match is None
                                      else "attachment_chunks"),
             ))
         next_keyset: KeysetCursor | None = None
         if has_more and page_rows:
-            last_id, _, _, _, _, last_date_sent, last_internal_date, _ = page_rows[-1]
+            (last_id, _, _, _, _, last_date_sent, last_internal_date,
+             *_) = page_rows[-1]
             next_keyset = KeysetCursor(
                 ts=last_internal_date or last_date_sent,
                 id=int(last_id),
@@ -1071,8 +1111,14 @@ class Searcher:
             dates.update(cur.fetchall())
         return dates
 
-    def _hydrate(self, conn: psycopg.Connection, fused: list[FusedHit]) -> list[dict]:
+    def _hydrate(
+        self, conn: psycopg.Connection, fused: list[FusedHit], *,
+        my_addresses: tuple[str, ...],
+    ) -> list[dict]:
         """Pull message + chunk text for each fused hit, returned in fused order.
+
+        ``my_addresses`` decides each row's ``from_me`` (#493). It has no
+        default: an empty tuple marks nothing, so it must be written.
 
         A hit whose message no longer exists is dropped, so the result can be
         shorter than ``fused`` (#372).
@@ -1091,12 +1137,14 @@ class Searcher:
             cur.execute(
                 "SELECT m.id, m.account_id, m.subject, m.from_addr, m.from_name,"
                 " m.date_sent, m.internal_date, m.body_text,"
-                f" {HAS_ATTACHMENT_SQL}"
+                f" {HAS_ATTACHMENT_SQL}, {SENDER_KEY_SQL}"
                 " FROM messages m WHERE m.id = ANY(%s)", (msg_ids,))
-            for mid, acct, subj, fa, fn, ds, intd, body, has_att in cur.fetchall():
+            for (mid, acct, subj, fa, fn, ds, intd, body, has_att,
+                 sender_key) in cur.fetchall():
                 msgs[mid] = {"account_id": acct, "subject": subj, "from_addr": fa,
                              "from_name": fn, "date_sent": ds, "internal_date": intd,
-                             "body_text": body, "has_attachments": has_att}
+                             "body_text": body, "has_attachments": has_att,
+                             "from_me": is_from_me(sender_key, my_addresses)}
 
             # Fetch message_chunks text+kind for Arms 2 and 3 hits.
             msg_chunk_ids = [
@@ -1265,6 +1313,7 @@ class Searcher:
                 # `_hydrate` always selects the key, and if it ever stops, a
                 # `KeyError` beats a silent `False`.
                 has_attachments=m["has_attachments"],
+                from_me=m["from_me"],
                 matched_chunk_id=h.best_chunk_id,
                 matched_chunk_table=h.best_chunk_table,
             ))
@@ -1382,7 +1431,8 @@ class Searcher:
             parsed = self._resolve_account_names(conn, parsed)
             fused = self._retrieve_pool(conn, parsed, candidates_per_arm, rps,
                                         exclude=excluded)
-            hydrated = self._hydrate(conn, fused)
+            hydrated = self._hydrate(
+                conn, fused, my_addresses=_my_addresses(parsed))
         # Connection released. Reranker runs without holding a pool connection.
         if self._reranker and hydrated:
             cap = self._cfg.rerank_max_chars
@@ -1802,6 +1852,8 @@ class Searcher:
             t = time.monotonic()
             with self._pool.connection() as conn:
                 parsed = self._resolve_account_names(conn, parsed)
+                parsed = self._resolve_my_addresses(
+                    conn, parsed, allowed_account_ids)
                 self._maybe_warn_unpopulated_body_lang(conn, parsed)
                 results, next_keyset = self._date_keyset_search(
                     conn, parsed, effective_page_size, keyset_cursor,
@@ -1826,11 +1878,14 @@ class Searcher:
 
         with self._pool.connection() as conn:
             parsed = self._resolve_account_names(conn, parsed)
+            parsed = self._resolve_my_addresses(
+                conn, parsed, allowed_account_ids)
             self._maybe_warn_unpopulated_body_lang(conn, parsed)
             t = time.monotonic()
             fused = self._retrieve_pool(conn, parsed, cpa, rps)
             timing["retrieve"] = (time.monotonic() - t) * 1000
-            hydrated = self._hydrate(conn, fused)
+            hydrated = self._hydrate(
+                conn, fused, my_addresses=_my_addresses(parsed))
         # Connection released. Reranker runs without holding a pool connection.
         t = time.monotonic()
         reranker = None if disable_rerank else self._reranker

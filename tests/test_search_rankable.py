@@ -41,6 +41,7 @@ from localmail.db import open_pool
 from localmail.search.pool_entry import PoolEntry
 from localmail.search.query import parse_query
 from localmail.search.searcher import SearchPage, Searcher
+from tests._resolved_query import resolved
 
 
 class _E:
@@ -206,7 +207,7 @@ def test_a_cached_pool_reports_itself_rankable(searcher):
 
 def _textless_pool(searcher, token, **overrides):
     entry = PoolEntry(
-        parsed=parse_query(""), hydrated=[], scores=[],
+        parsed=resolved(parse_query("")), hydrated=[], scores=[],
         page_size=5, candidates_per_arm=50, rerank_pool_size=20,
         user_id=None, sort="date", sort_order="desc",
         first_page=1, excluded_ids=frozenset(),

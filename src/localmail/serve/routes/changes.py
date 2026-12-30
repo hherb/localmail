@@ -15,11 +15,22 @@ from localmail.api.acl import allowed_account_ids
 from localmail.api.errors import ValidationFailed
 from localmail.api.ids import parse_int_id
 from localmail.config import ServeConfig
+from localmail.search.sender_identity import (
+    SENDER_KEY_SQL, fetch_my_addresses, is_from_me,
+)
 from localmail.serve.middleware import get_authenticated_user
 
 router = APIRouter()
 
 _DEFAULT_LIMIT = 200
+
+#: The columns of one change row, shared by the initial load and the rows
+#: after a cursor. The last is the sender's comparison key, from which the
+#: row's ``from_me`` is decided (#493).
+_ROW_COLUMNS_SQL = (
+    "SELECT m.id, m.subject, m.from_addr, m.from_name, m.date_sent,"
+    " m.internal_date, m.account_id, a.name, " + SENDER_KEY_SQL
+)
 
 
 class AckRequest(BaseModel):
@@ -256,8 +267,7 @@ def changes(
                 # `messages_recent_idx` index (migration 0018) so the planner
                 # can use it instead of sorting the whole table.
                 cur.execute(
-                    """SELECT m.id, m.subject, m.from_addr, m.from_name, m.date_sent,
-                              m.internal_date, m.account_id, a.name
+                    _ROW_COLUMNS_SQL + """
                          FROM messages m JOIN accounts a ON a.id = m.account_id
                         WHERE m.date_received < now() - make_interval(secs => %s)
                           AND m.account_id = ANY(%s)
@@ -267,8 +277,7 @@ def changes(
                 )
             else:
                 cur.execute(
-                    """SELECT m.id, m.subject, m.from_addr, m.from_name, m.date_sent,
-                              m.internal_date, m.account_id, a.name
+                    _ROW_COLUMNS_SQL + """
                          FROM messages m JOIN accounts a ON a.id = m.account_id
                         WHERE m.id > %s
                           AND m.date_received < now() - make_interval(secs => %s)
@@ -278,10 +287,12 @@ def changes(
                     (since_id, horizon_s, allowed, _DEFAULT_LIMIT),
                 )
             rows = cur.fetchall()
+        my_addresses = fetch_my_addresses(conn, allowed_account_ids=allowed)
 
     max_id = 0
     for row in rows:
-        mid, subject, from_addr, from_name, date_sent, internal_date, account_id, account_name = row
+        (mid, subject, from_addr, from_name, date_sent, internal_date,
+         account_id, account_name, sender_key) = row
         max_id = max(max_id, int(mid))
         # Wire `date` is COALESCE(internal_date, date_sent) — the same
         # expression the initial-load ORDER BY uses. Returning only
@@ -292,6 +303,7 @@ def changes(
             "message_id": str(mid),
             "subject": subject,
             "from": {"address": from_addr, "name": from_name},
+            "from_me": is_from_me(sender_key, my_addresses),
             "date": received.isoformat() if received else None,
             "account": {"id": str(account_id), "name": account_name},
         })

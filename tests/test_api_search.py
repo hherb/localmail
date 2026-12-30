@@ -64,6 +64,8 @@ def test_a_non_boolean_has_attachment_is_refused(value) -> None:
     {"after": "2026-01-01", "before": "2026-02-01"},
     {"has_attachment": True},
     {"has_attachment": False},
+    {"from_me": True},
+    {"from_me": False},
     {"lang": "en"},
     {"to": 'bob "the" builder'},
     # A quote inside a filter value precedes the free text, so it must not
@@ -205,8 +207,8 @@ def test_wire_date_reflects_internal_date_when_set() -> None:
         subject="s", from_addr="a@b", from_name="A",
         date_sent=header_date, internal_date=arrived,
         snippet="", snippet_source="body",
-        attachment_filename=None, has_attachments=False, matched_chunk_id=None,
-        matched_chunk_table="message_chunks",
+        attachment_filename=None, has_attachments=False, from_me=False,
+        matched_chunk_id=None, matched_chunk_table="message_chunks",
     )
     out = _to_api_result(r)
     assert out["date"] == arrived.isoformat()
@@ -226,8 +228,8 @@ def test_wire_date_falls_back_to_date_sent_when_internal_date_null() -> None:
         subject="s", from_addr="a@b", from_name="A",
         date_sent=header_date, internal_date=None,
         snippet="", snippet_source="body",
-        attachment_filename=None, has_attachments=False, matched_chunk_id=None,
-        matched_chunk_table="message_chunks",
+        attachment_filename=None, has_attachments=False, from_me=False,
+        matched_chunk_id=None, matched_chunk_table="message_chunks",
     )
     out = _to_api_result(r)
     assert out["date"] == header_date.isoformat()

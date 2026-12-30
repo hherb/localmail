@@ -46,6 +46,9 @@ import psycopg
 from localmail.api.browse_cursor import (
     BrowseCursor, decode_browse_cursor, encode_browse_cursor,
 )
+from localmail.search.sender_identity import (
+    SENDER_KEY_SQL, fetch_my_addresses, is_from_me,
+)
 
 
 # Public so the eligibility tests in ``tests/test_api_browse_plan.py`` and
@@ -65,10 +68,16 @@ from localmail.api.browse_cursor import (
 # a ``WHERE EXISTS (SELECT 1 FROM message_labels …)`` clause emitted by
 # ``build_where``. EXISTS guarantees no row multiplication, so DISTINCT is
 # unnecessary on either branch (#85).
+#
+# The last column is the sender's comparison key, from which each row's
+# ``from_me`` is decided in Python (#493). It carries no parameter and no
+# braces, so the WHERE parameters keep their order and ``.format`` leaves it
+# alone.
 BROWSE_ROW_SQL_TEMPLATE = """
     SELECT m.id, m.subject, m.from_addr, m.from_name, m.date_sent,
            m.internal_date, m.account_id, a.name,
-           COALESCE(m.internal_date, m.date_sent) AS sort_ts
+           COALESCE(m.internal_date, m.date_sent) AS sort_ts,
+           """ + SENDER_KEY_SQL + """ AS sender_key
       FROM messages m
       JOIN accounts a ON a.id = m.account_id
      WHERE {where}
@@ -148,6 +157,11 @@ def list_messages(
 
     has_more = len(rows) > limit
     page_rows = rows[:limit]
+    # The caller's access list, never `effective_account_ids`: narrowing a
+    # listing to one account does not make the caller's other accounts
+    # somebody else's (#493).
+    my_addresses = fetch_my_addresses(
+        conn, allowed_account_ids=allowed_account_ids)
     # Wire `date` is COALESCE(internal_date, date_sent) — i.e. the sort key
     # itself. Returning a different column than the one we sort by makes the
     # displayed dates look out of order whenever the two differ.
@@ -156,17 +170,18 @@ def list_messages(
             "message_id": str(mid),
             "subject": subject,
             "from": {"address": from_addr, "name": from_name},
+            "from_me": is_from_me(sender_key, my_addresses),
             "date": (internal_date or date_sent).isoformat()
                     if (internal_date or date_sent) else None,
             "account": {"id": str(account_id), "name": account_name},
         }
         for (mid, subject, from_addr, from_name, date_sent, internal_date,
-             account_id, account_name, _sort_ts) in page_rows
+             account_id, account_name, _sort_ts, sender_key) in page_rows
     ]
     next_cursor: str | None = None
     if has_more and page_rows:
         (last_mid, _, _, _, last_date_sent, last_internal_date,
-         _, _, _) = page_rows[-1]
+         *_) = page_rows[-1]
         keyset_ts = last_internal_date or last_date_sent
         next_cursor = encode_browse_cursor(
             BrowseCursor(ts=keyset_ts, id=int(last_mid))

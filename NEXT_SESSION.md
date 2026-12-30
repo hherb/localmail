@@ -1,10 +1,10 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 114: #494 deployed on the DGX, and
-> #496, negated operators).** `main` is **`43d3f00`** (#497, the from_me notes
-> put back into `docs/dev/`). **PR #499 is open**, on
-> `fix/496-negated-fixed-shape-operator`: the change, its docs and this
-> handoff. Its last commit before the handoff is `b2be8e2`.
+> **Status as of 2026-12-30 (session 114: #494 deployed on the DGX; #496 and
+> #498, a dash in front of a search operator).** `main` is **`43d3f00`**
+> (#497, the from_me notes put back into `docs/dev/`). **PR #499 is open**,
+> on `fix/496-negated-fixed-shape-operator`: both changes, their docs and
+> this handoff. Its last commit before the handoff is `bdce70b`.
 >
 > **The DGX runs `39a9857`** (`api_minor` 9), which holds #494 and #495.
 > #497 is docs only. **#499 is not deployed anywhere.** **The Mac runs none
@@ -12,7 +12,7 @@
 > #489, #491, #494 and now #499 together, and it is not reachable from the
 > DGX.
 >
-> **Open issues: 23** (#496 closes when #499 merges; #498 is new).
+> **Open issues: 23** (#496 and #498, which is new, close when #499 merges).
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
@@ -40,29 +40,36 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session
 
-### PR #499 (open, not merged): #496, a negated operator is refused by name
+### PR #499 (open, not merged): #496 and #498, a dash in front of an operator
 
 | SHA | What |
 |---|---|
-| `fe92c59` | the change, its tests, README, MCP guide, manual, `docs/dev/gui-server.md` |
-| `b2be8e2` | the from_me notes that came with #497 say the new behaviour |
-| after it | this handoff |
+| `fe92c59` | #496: `-from_me:`, `-has:`, `-after:`, `-before:`, `-account_id:`, `-folder_id:` are refused by name |
+| `b2be8e2` | the from_me notes that came with #497 say so |
+| `bdce70b` | #498: `-from:` and the other text operators leave mail out |
+| the handoff commits | this file; the first (`fc60cfd`) predates #498 |
 
-- **What changed:** `-after:`, `-before:`, `-has:`, `-account_id:`,
-  `-folder_id:` and `-from_me:` are a 400 over HTTP and MCP and exit 2 on
-  the CLI. For `has:` and `from_me:` the message gives the form to write:
-  `from_me: cannot be negated with a leading '-'; write from_me:false`.
-- **The old behaviour was worse than #496 says.** Not an unfiltered search:
-  Postgres splits the token at the colon, so `invoice -has:attachment`
-  left out mail holding the word "has" and **required** the word
-  "attachment".
-- **A quoted `"-from_me:true"` stays a phrase**, so the text can still be
-  searched for.
-- **The text operators have the same fault** (`-from:alice` requires the
-  word "alice"). Filed as #498, not changed.
-- **Verification (DGX):** 5,438 passed, 2 skipped; mypy no issues in 179
-  files; 14 mutations of the change, each caught; CI green on both Pythons
-  at `b2be8e2`. **No independent review was run.**
+- **Both were silent misreadings.** Postgres splits such a token at the
+  colon, so `invoice -has:attachment` required the word "attachment" and
+  `-from:alice` required the word "alice", each with a 200.
+- **#496, refused:** 400 over HTTP and MCP, exit 2 on the CLI. For `has:`
+  and `from_me:` the message gives the form to write.
+- **#498, honoured (your choice, option 2):** `-from:`, `-to:`,
+  `-subject:`, `-label:`, `-account:`, `-folder:`, `-attachment_name:`,
+  `-lang:` in the query; `not_from`, `not_to`, `not_subject`,
+  `not_attachment_name`, `not_lang` (a string or a list) over HTTP and MCP.
+  **`api_minor` 10.**
+- **An exclusion is the exact complement of its filter.** Checked on the
+  live DGX archive for all eight operators. A plain SQL `NOT` would have
+  lost 2,078 of 40,315 messages from any `-from:` search (no display name).
+- **Unknown is kept:** `-lang:de` keeps mail with no detected language.
+- **Speed on the DGX, read-only:** the date page 1 to 16 ms with one
+  exclusion; a ranked search unchanged at about 1.3 s.
+- **Where:** `search/text_filters.py`, `api/filter_values.py`,
+  `query._parse_negated`; the reasons are in `docs/dev/gui-server.md`.
+- **Verification (DGX):** 5,578 passed, 2 skipped; GUI 557 passed; mypy no
+  issues in 181 files; 38 mutations (14 for #496, 24 for #498), each
+  caught. **No independent review was run**; `/finalcheck` would do one.
 
 ### #494 deployed on the DGX (`39a9857`, 14:30 AEDT)
 
@@ -88,14 +95,17 @@ into `docs/dev/`.
 - No migration. Pull, sync, restart both services (the one-line deploy
   under "Exact commands"), then
   `git worktree remove ~/src/localmail-wt/negated-ops`.
-- **Acceptance:** `/v1/version` shows the merge commit as `build_hash`
-  (`api_minor` stays 9). `localmail search 'invoice -from_me:true'` exits 2
-  and names `from_me:false`; `localmail search 'invoice from_me:false'`
-  returns hits. No WARNING or ERROR in either journal after the restart.
+- **Acceptance:** `/v1/version` shows the merge commit as `build_hash` and
+  `api_minor` 10. `localmail search 'invoice -from_me:true'` exits 2 and
+  names `from_me:false`. `localmail search -- '-from:gmail'` returns no hit
+  whose sender holds "gmail". No WARNING or ERROR in either journal after
+  the restart.
 - **Then tell kastellan** (yours): it can raise its minimum `api_minor` to
   9, pass `from_me` through, read the served field and drop its own
-  `/v1/accounts` request (hherb/kastellan PR 1149's workaround). And after
-  #499, a query with `-has:`, `-from_me:`, `-after:` and so on is a 400.
+  `/v1/accounts` request (hherb/kastellan PR 1149's workaround). At 10 it
+  can send `not_from` and the others; it must check `api_minor` first, since
+  an older server reads `-from:alice` as requiring the word. A query with
+  `-has:`, `-from_me:`, `-after:` and so on is a 400 from then on.
 
 ### 1. **Deploy the Mac** (#476, #477, #478, #481, #483, #486, #489, #491, #494 and #499)
 - **Stop the daemon first**: `0040` rewrites `attachment_chunks` and rebuilds
@@ -111,7 +121,7 @@ into `docs/dev/`.
   `backfill-nested-attachments` should store 0. The first re-reads some
   stored mail (369 of 8,498 messages on the DGX, 2 s), so allow it a minute
   there. A `too large to check` line is possible there and is not a fault.
-- **Acceptance:** `/v1/version` reports `api_minor` 9; `search-status` shows
+- **Acceptance:** `/v1/version` reports `api_minor` 10; `search-status` shows
   `attachment_texts_unchunked` falling to 0.
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
   total`. Nothing was measured there.
@@ -142,8 +152,9 @@ into `docs/dev/`.
   looked at; check the traceback before assuming it is the same cause.
 
 ### 4. **Other candidates**
-- **#498** (`-from:alice` requires the word "alice"; decide whether to
-  refuse it, build a "not from" filter, or leave it documented).
+- **From #498, none filed:** excluding by folder *id* (`-folder_id:` is
+  refused; `-folder:NAME` works); a chip or a form field for exclusions in
+  the desktop GUI (typed into the box they work); a `localmail search` flag.
 - **From #493, none filed:** an index for `from_me:true` if 55 ms on 40k
   messages for an archive with no sent mail matters (on
   `sender_identity.SENDER_KEY_SQL`, next free migration);
@@ -194,14 +205,20 @@ into `docs/dev/`.
 
 ## Rulings made this session
 
+Yours (session 114): #498 is honoured, not refused (option 2).
+
 Mine (session 114; say if you want any changed):
 - **#496: refused, not honoured.** Reading `-from_me:true` as
   `from_me:false` stays possible later; a refusal can become an answer
   without breaking a caller, but not the reverse.
-- **`--from_me:true` is refused too**, and a dash before an operator with an
-  empty or unknown value gets the same message.
-- **No `api_minor` bump** for it, as for earlier refusals (#364, #378).
-- **#498 was filed, not built**: it needs your decision.
+- **`not_` as the prefix, the same name over HTTP and MCP** (`not_from`,
+  although MCP's positive filter is `from_addr`).
+- **Unknown is kept by an exclusion**, as above.
+- **Two dashes are refused**, an empty string in a `not_…` filter too, and
+  more than 100 exclusions in one query.
+- **`-account:` with a name no account has excludes nothing** and logs a
+  warning; a refusal would tell an API user which names exist.
+- **#498 went into #499**, not into a second PR on top of it.
 - **I removed the `claude-md-split` worktree and both merged local
   branches** after checking they were clean and fully on `main`.
 
@@ -257,10 +274,15 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 In this list #477 is merged; on the Mac it is not deployed yet.
 
-000000000a. **#499 turns some 200s into 400s.** Whether kastellan or a saved
-          query sends a negated operator was not checked. In the desktop GUI
-          such a query typed into the box goes to the server and comes back
-          as an error; how that looks in the window was not checked.
+000000000a. **#499 changes the answer to existing queries.** `-has:…` and
+          the like become errors, and `-from:…` now excludes. Whether
+          kastellan or a saved query sends either was not checked. How the
+          error looks in the desktop GUI's window was not checked.
+000000000b. **An exclusion takes `%` and `_` as wildcards** for `from`, `to`,
+          `subject` and `label`, exactly as the positive filters do.
+000000000c. **On the command line a query starting with a dash needs `--`**
+          (`localmail search -- "-from:x"`). True for `-word` before too;
+          documented now.
 00000000a. **A default search hit has one more key, `from_me`** (#494). A
           client that refuses unknown keys in a hit would fail. The desktop
           GUI ignores them; kastellan was not checked.
@@ -461,18 +483,18 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5438 passed, 2 skipped (session 114, on #499, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
-# Faster (0:41 on the DGX with 12, on #499; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5578 passed, 2 skipped (session 114, on #499, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+# Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
 # localmail_shard_N). Never two on one. Drop the databases and their
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (179 files on #499)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (181 files on #499)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
-cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 554 passed, 0 errors, 0 vulnerabilities (DGX, session 109)
+cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 passed, 0 errors (DGX, session 114); npm audit last run in session 109
 cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings   # 162 (DGX, session 109)
 ```
 

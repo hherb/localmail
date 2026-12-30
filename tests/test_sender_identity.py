@@ -134,6 +134,64 @@ def test_a_blank_account_address_is_nobody(db_conn) -> None:
     assert fetch_my_addresses(db_conn, allowed_account_ids=None) == ()
 
 
+# --- Gmail reads one mailbox under several spellings --------------------------
+
+#: Senders, and whether each is the Gmail mailbox ``horst.herb@gmail.com``.
+#: Found on a live archive: the account was stored with the dot, 3,469
+#: messages were sent without it, and 39 messages were marked.
+_GMAIL_SENDERS: list[tuple[str, bool]] = [
+    ("horst.herb@gmail.com", True),
+    ("horstherb@gmail.com", True),
+    ("H.o.r.s.t.Herb@GMAIL.com", True),
+    ("horstherb+lists@gmail.com", True),
+    ("horst.herb+a+b@gmail.com", True),
+    ("horstherb@googlemail.com", True),
+    ("horstherbx@gmail.com", False),
+    ("horstherb@gmail.com.au", False),
+    ("horstherb@notgmail.com", False),
+    ("horstherb@gmailxcom", False),
+    ("horstherb@example.org", False),
+]
+
+#: A domain that is not Gmail's keeps its dots and its ``+suffix``: a Google
+#: Workspace domain, like any other, may give ``a.b`` and ``ab`` to two people.
+_OTHER_SENDERS: list[tuple[str, bool]] = [
+    ("first.last@example.org", True),
+    ("firstlast@example.org", False),
+    ("first.last+x@example.org", False),
+]
+
+
+def _marked(conn: psycopg.Connection, account_address: str,
+            senders: list[tuple[str, bool]]) -> tuple[dict[int, bool], tuple[str, ...]]:
+    account = _account(conn, "mine", account_address)
+    expected = {_message(conn, account, n, sender): mine
+                for n, (sender, mine) in enumerate(senders, start=1)}
+    conn.commit()
+    return expected, fetch_my_addresses(conn, allowed_account_ids=None)
+
+
+@pytest.mark.parametrize("account_address", [
+    "horst.herb@gmail.com", "HorstHerb@Gmail.com", "horst.herb@googlemail.com",
+    "horstherb+archive@gmail.com",
+])
+def test_a_gmail_mailbox_is_me_under_every_spelling(db_conn, account_address) -> None:
+    expected, addresses = _marked(db_conn, account_address, _GMAIL_SENDERS)
+    assert addresses == ("horstherb@gmail.com",)
+    mine = {mid for mid, is_mine in expected.items() if is_mine}
+    assert _from_me_ids(db_conn, addresses) == mine
+    assert _field_ids(db_conn, addresses) == mine
+    assert _from_me_ids(db_conn, addresses, negate=True) == set(expected) - mine
+
+
+def test_another_domain_keeps_its_dots_and_suffixes(db_conn) -> None:
+    expected, addresses = _marked(db_conn, "First.Last@example.org", _OTHER_SENDERS)
+    assert addresses == ("first.last@example.org",)
+    mine = {mid for mid, is_mine in expected.items() if is_mine}
+    assert _from_me_ids(db_conn, addresses) == mine
+    assert _field_ids(db_conn, addresses) == mine
+
+
 # --- the filter and the field agree ------------------------------------------
 
 def _from_me_ids(conn: psycopg.Connection, addresses: tuple[str, ...],

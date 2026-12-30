@@ -1186,7 +1186,11 @@ every `/v1/messages` and `/v1/changes` row and the message detail carry
 `from_me`: `true` when the message's sender address is the address of one of
 your accounts, compared without regard to case and surrounding spaces, tabs
 and line breaks,
-and `false` otherwise (also for a message with no sender).
+and `false` otherwise (also for a message with no sender). A Gmail address
+is read the way Gmail reads it: the dots before the `@` and a `+suffix` do
+not matter, and `googlemail.com` is `gmail.com`, so an account stored as
+`first.last@gmail.com` matches mail sent as `firstlast@gmail.com`. Every
+other domain keeps its dots and suffixes.
 `filters.from_me: false` leaves such mail out of a search ("which invoices
 did I *receive*?"), and `true` keeps only it; the query operator is
 `from_me:true` / `from_me:false`. A value that is not a JSON boolean is a
@@ -1203,10 +1207,14 @@ an operator in `query`.
   address into that header, and such a message is marked as sent by you.
   It does not check that a message is in a Sent folder. Mail sent under another address of the same mailbox (an
   alias) is not marked: an account has one address.
-- **Cost:** `from_me:false` costs nothing measurable. `from_me:true` with no
-  query text walks the archive until it has a page, so where little mail is
-  sent mail it reads all of it: 76 ms on a 40,000-message archive of which
-  39 messages are from the user. There is no index for it.
+- **Cost:** on a 40,000-message archive of which 3,508 messages are from
+  the user, a date-ordered page takes 0.6 ms unfiltered, 1.3 ms with
+  `from_me:false` and 3.5 ms with `from_me:true`. `from_me:true` with no
+  query text walks the archive until it has a page, so with no such mail at
+  all it reads everything: 55 ms there. There is no index for it.
+- **Check it after an upgrade:** every message in a Sent folder should be
+  marked. If an account's are not, its stored address is not the one it
+  sends under.
 
 An apostrophe or unclosed quote in `query` (`O'Brien`, `don't`) no longer
 swallows the filters: they are composed ahead of the query text, so no quote

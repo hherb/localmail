@@ -291,7 +291,8 @@ accounts the token's user has been granted.
 Every `search` hit, every `list_messages` row and `get_message` carry
 `from_me`: `true` when the message's sender address is the address of one of
 the accounts the agent may read (case and surrounding spaces, tabs and line
-breaks ignored), `false` otherwise. The parameter must be a boolean: `"yes"`
+breaks ignored; for Gmail also the dots before the `@` and a `+suffix`),
+`false` otherwise. The parameter must be a boolean: `"yes"`
 and `1` are refused, not read as true. Pass `from_me=false` to `search` to leave the user's own
 sent mail out of an answer to "what did I receive?", or `from_me=true` to see
 only it. The same works as `from_me:true` / `from_me:false` inside `query`.

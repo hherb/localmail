@@ -5,7 +5,8 @@
 
 A message is *from me* when its sender address equals the address of one of
 the caller's accounts, compared without regard to case and surrounding white
-space. It repeats the ``From:`` header and proves nothing: a message that
+space, and for Gmail without regard to the spellings Gmail itself treats as
+one mailbox (``address_key_sql``). It repeats the ``From:`` header and proves nothing: a message that
 claims one of those addresses as its sender is marked too.
 
 **Whose accounts** is decided in one place, ``fetch_my_addresses``: the
@@ -41,9 +42,37 @@ import psycopg
 _TRIM_CHARS_SQL = "E' \\t\\n\\r'"
 
 
+#: The domains under which Gmail delivers one mailbox, and the one a key is
+#: written with. For these, and only these, the dots in the local part and a
+#: ``+suffix`` do not name a different mailbox. Any other domain keeps both:
+#: a Google Workspace domain, like any mail host, may give ``a.b`` and ``ab``
+#: to two people.
+_GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
+_GMAIL_KEY_DOMAIN = "gmail.com"
+
+# `[.]`, not a backslash: the fragment is pasted into Python and SQL literals.
+_GMAIL_ADDRESS_RE = "@(" + "|".join(
+    d.replace(".", "[.]") for d in _GMAIL_DOMAINS) + ")$"
+
+
 def address_key_sql(column: str) -> str:
-    """The comparison key of the address in ``column``: trimmed, lower-cased."""
-    return f"lower(btrim({column}, {_TRIM_CHARS_SQL}))"
+    """The comparison key of the address in ``column``.
+
+    Trimmed and lower-cased. A Gmail address is further reduced to the
+    mailbox it names: without the dots in its local part, without a
+    ``+suffix``, under ``gmail.com``. Without that an account stored as
+    ``first.last@gmail.com`` does not match its own sent mail, which Gmail
+    writes as ``firstlast@gmail.com`` when that is how the mailbox was
+    registered: on one live archive 39 messages were marked where 3,508
+    were the user's. NULL for a NULL column.
+    """
+    plain = f"lower(btrim({column}, {_TRIM_CHARS_SQL}))"
+    # Everything before the last `@`, so a quoted local part holding one
+    # stays whole.
+    local = f"regexp_replace({plain}, '@[^@]*$', '')"
+    mailbox = f"replace(split_part({local}, '+', 1), '.', '')"
+    return (f"(CASE WHEN {plain} ~ '{_GMAIL_ADDRESS_RE}'"
+            f" THEN {mailbox} || '@{_GMAIL_KEY_DOMAIN}' ELSE {plain} END)")
 
 
 #: A message's sender key, NULL when it has no sender. Holds no braces and no

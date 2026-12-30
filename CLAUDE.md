@@ -7627,8 +7627,8 @@ for the full design.
     passes its access list, **not** the `account_ids` filter: narrowing a
     listing does not make the caller's other accounts somebody else's.
   - **Both sides are normalised by Postgres with one expression**
-    (`address_key_sql`: `lower(btrim(x, E' \t\n\r'))`), then compared for
-    plain equality. The filter does that in SQL (`FROM_ME_SQL`, one
+    (`address_key_sql`: `lower(btrim(x, E' \t\n\r'))`, then the Gmail
+    reduction below), then compared for plain equality. The filter does that in SQL (`FROM_ME_SQL`, one
     parameter, never NULL so `NOT` is the complement). The field does it in
     Python (`is_from_me`) over the key each row's SELECT returns
     (`SENDER_KEY_SQL`). Python never trims or lower-cases an address, so the
@@ -7639,6 +7639,25 @@ for the full design.
       every WHERE parameter in `compose_browse_sql` and
       `compose_date_keyset_sql`, whose callers (plan tests, the EXPLAIN
       harness) supply their own parameter lists.
+  - **A Gmail address is reduced to the mailbox it names**: no dots in the
+    local part, no `+suffix`, `googlemail.com` read as `gmail.com`. For
+    those two domains only: a Workspace domain, like any other, may give
+    `a.b` and `ab` to two people.
+    - **Found on the live DGX archive, after the first cut shipped to the
+      PR.** The account is stored as `horst.herb@gmail.com`; Gmail writes
+      the same mailbox's sent mail as `horstherb@gmail.com`. Exact
+      comparison marked 39 of 40,314 messages, and the first handoff
+      recorded that count as "not looked into". With the reduction: 3,508,
+      among them all 3,380 in `[Gmail]/Sent Mail`.
+    - **The check that would have caught it** is one query: messages in a
+      `\Sent`-flagged mailbox (`mailboxes.flags`) that the rule does not
+      mark, per account. 0 on the DGX now. Run it after a deploy on any
+      host; a non-zero count means an account sends under an address other
+      than its stored one (an alias), which the rule cannot know.
+    - The local part is everything before the **last** `@`, so a quoted
+      local part holding one stays whole. The domain pattern uses `[.]`
+      and is anchored; `gmailxcom` and `gmail.com.au` are not Gmail. Both
+      pinned.
   - **The Searcher resolves the addresses onto the query**
     (`SearchFilters.my_addresses`, like `accounts` from `account_names`), for
     every search, since every hit reads them. The pool caches that query, so
@@ -7671,11 +7690,12 @@ for the full design.
   - **Each listing page and each detail costs one more small query** (the
     accounts' addresses). `tests/test_api_browse.py`'s query counts say so
     with `_ME_LOOKUPS`.
-  - **Measured on the live DGX archive, read-only** (40,311 messages, 39 from
-    the user): the date page takes 1.7 ms unfiltered, 1.6 ms with
-    `from_me:false`, and 76 ms with `from_me:true`, which walks the whole
-    archive to fill a page. No index; `lower(btrim(from_addr, …))` would be
-    the expression to index (next free migration).
+  - **Measured on the live DGX archive, read-only** (40,314 messages, 3,508
+    from the user): the date page takes 0.6 ms unfiltered, 1.3 ms with
+    `from_me:false` and 3.5 ms with `from_me:true`. With addresses that
+    match nothing, `from_me:true` walks the whole archive: 55 ms. No index;
+    `SENDER_KEY_SQL` would be the expression to index (next free
+    migration).
   - **Not done:** a `localmail search` flag (the operator works in the query
     text); further addresses per account (aliases); a Sent-folder check
     (**corrected in review:** #493 says localmail stores no folder role, and
@@ -7691,8 +7711,11 @@ for the full design.
   - **`-from_me:true` is free text, not `from_me:false`**, like
     `-has:attachment`: a negated operator is not an operator. That is
     #496, which stays open.
-  - **32 mutations, each caught** (two needed a new test: unresolved
-    addresses read as nobody, and the MCP tool's lax boolean).
+  - **39 mutations, each caught** (three needed a new test: unresolved
+    addresses read as nobody, the MCP tool's lax boolean, and the regex's
+    dot). **A mutation run whose database is gone reports every mutation as
+    surviving or, worse, as caught by nothing**: the database tests skip.
+    The harness now refuses a run that skipped anything.
 
 ## MCP server (search Phase 3)
 

@@ -1184,12 +1184,13 @@ they did until `localmail backfill-embedded-attachments` has run.
 [#493](https://github.com/hherb/localmail/issues/493)). Every search hit,
 every `/v1/messages` and `/v1/changes` row and the message detail carry
 `from_me`: `true` when the message's sender address is the address of one of
-your accounts, compared without regard to case and surrounding white space,
+your accounts, compared without regard to case and surrounding spaces, tabs
+and line breaks,
 and `false` otherwise (also for a message with no sender).
 `filters.from_me: false` leaves such mail out of a search ("which invoices
 did I *receive*?"), and `true` keeps only it; the query operator is
 `from_me:true` / `from_me:false`. A value that is not a JSON boolean is a
-400 naming `from_me` (`"true"` and `1` are not coerced), an operator value
+400 naming `from_me` (`"true"` and `1` are not coerced, over HTTP or MCP), an operator value
 other than `true` or `false` is refused, and so is a filter that contradicts
 an operator in `query`.
 
@@ -1200,8 +1201,7 @@ an operator in `query`.
   the command line has no user and compares with every account.
 - **It repeats the `From:` header and is not proof.** Anyone can write your
   address into that header, and such a message is marked as sent by you.
-  localmail stores no folder role, so it does not check that a message is in
-  a Sent folder. Mail sent under another address of the same mailbox (an
+  It does not check that a message is in a Sent folder. Mail sent under another address of the same mailbox (an
   alias) is not marked: an account has one address.
 - **Cost:** `from_me:false` costs nothing measurable. `from_me:true` with no
   query text walks the archive until it has a page, so where little mail is

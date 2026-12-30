@@ -293,6 +293,28 @@ def test_the_mcp_search_tool_forwards_the_filter(db_dsn, monkeypatch, wanted) ->
     assert seen["filters"] == {"from_me": wanted}
 
 
+@pytest.mark.parametrize("value", ["yes", "true", 1, 0, "no"])
+def test_the_mcp_search_tool_refuses_a_non_boolean(db_dsn, monkeypatch, value) -> None:
+    """The SDK's argument model is lax by default and read ``"yes"`` and
+    ``1`` as true, a filter the agent never stated; nothing must be searched."""
+    import localmail.mcp.server as server_mod
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    called: list[dict] = []
+    monkeypatch.setattr(server_mod.tools, "tool_search",
+                        lambda **kwargs: called.append(kwargs))
+    monkeypatch.setattr(server_mod, "_current_user_id", lambda: 1)
+    pool = ConnectionPool(db_dsn, min_size=1, max_size=2, open=True)
+    try:
+        server = build_mcp_server(pool, searcher=object(),  # type: ignore[arg-type]
+                                  config=McpConfig(enabled=True))
+        with pytest.raises(ToolError, match="from_me"):
+            asyncio.run(server.call_tool("search", {"from_me": value}))
+    finally:
+        pool.close()
+    assert called == []
+
+
 @pytest.mark.parametrize("wanted", [True, False])
 def test_the_mcp_filter_keeps_false(wanted: bool) -> None:
     """``False`` is a filter, not an absent one."""

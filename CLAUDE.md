@@ -7659,7 +7659,10 @@ for the full design.
     short-circuit.
   - **The wire field is `StrictBool`**, unlike `has_attachment`: lax `bool`
     reads `"yes"` and `1` as true. `_filter_tokens` tests identity too, for
-    library and MCP callers. The MCP tool's own argument model is still lax.
+    library callers. **The MCP tool's parameter is `StrictBool` as well**
+    (review of #494): the SDK's argument model is lax by default, and
+    through `call_tool` `"yes"` and `1` were accepted as true. Pinned through
+    `call_tool`. Its `has_attachment` is still lax, as before.
   - **`from_me` is a default hit key**, the first since slice E, so "the
     default response stays byte-identical" in that entry now means "apart
     from keys a later `api_minor` adds". It sits after `has_attachments`.
@@ -7675,9 +7678,21 @@ for the full design.
     the expression to index (next free migration).
   - **Not done:** a `localmail search` flag (the operator works in the query
     text); further addresses per account (aliases); a Sent-folder check
-    (localmail stores no folder role). The `--smart` rewriter never sets it.
-  - **31 mutations, each caught** (one needed a new test: unresolved
-    addresses read as nobody).
+    (**corrected in review:** #493 says localmail stores no folder role, and
+    the first cut of the docs repeated it; `mailboxes.flags` holds the IMAP
+    LIST flags, `\Sent` included where the server reports it, so such a
+    check is possible, just not built). The `--smart` rewriter never sets it.
+  - **"White space" is space, tab, CR and LF** (`_TRIM_CHARS_SQL`). An
+    address wrapped in U+00A0 or a form feed does not match; the filter and
+    the flag still agree, since both use the one expression.
+  - **`localmail search --format json` now prints `my_addresses`** (every
+    account's address, the CLI having no user) and `from_me` under
+    `query.filters`: it prints the parsed query as a whole. Operator-only.
+  - **`-from_me:true` is free text, not `from_me:false`**, like
+    `-has:attachment`: a negated operator is not an operator. That is
+    #496, which stays open.
+  - **32 mutations, each caught** (two needed a new test: unresolved
+    addresses read as nobody, and the MCP tool's lax boolean).
 
 ## MCP server (search Phase 3)
 

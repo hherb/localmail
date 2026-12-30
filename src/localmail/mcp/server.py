@@ -24,7 +24,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from psycopg_pool import ConnectionPool
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, Field, StrictBool
 
 from localmail.api.acl import allowed_account_ids
 from localmail.api.errors import NotFound, SearchCursorExpired, ValidationFailed
@@ -249,7 +249,9 @@ def build_mcp_server(
         lang: Annotated[str | list[str] | None, Field(description=(
             'Restrict to a detected body language by ISO 639-1 code '
             '(e.g. "en", "de", "ja"); a list matches any of them.'))] = None,
-        from_me: Annotated[bool | None, Field(description=(
+        # Strict: the SDK's argument model is lax by default and would read
+        # "yes" and 1 as true, a filter the agent never stated (#493).
+        from_me: Annotated[StrictBool | None, Field(description=(
             "True for only mail the user sent, False for only mail from "
             "others; omit to match either. A message counts as sent by the "
             "user when its sender address is the address of one of the "

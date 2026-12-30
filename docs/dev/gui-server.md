@@ -3982,13 +3982,14 @@ for the full design.
     searched for the word "has" and flipped the query to rankable. The set is
     `query._FIXED_SHAPE_OPERATORS`. **The text operators are left out on
     purpose**, per the issue's own caution: an empty `subject:`/`to:`/`from:`/`label:`/
-    `account:`/`folder:`/`attachment_name:` stays free text, because
+    `account:`/`folder:`/`attachment_name:` stays free text (not with a dash
+    in front, see #498 below), because
     `subject: meeting` and `reply to: bob` are ordinary queries. Pinned by
     `tests/test_query_operator_values.py`.
   - **A fixed-shape operator with a leading dash is refused (#496).**
     `-from_me:true`, `-has:attachment`, `-after:…`, `-before:…`,
     `-account_id:…` and `-folder_id:…` raise `QueryParseError` naming the
-    operator (`query._reject_negated_operator`). Each used to be free text,
+    operator (`query._parse_negated`). Each used to be free text,
     and not the harmless kind the issue describes ("an excluded word no
     message holds"): `websearch_to_tsquery('simple', …)` splits at the colon,
     so `invoice -has:attachment` is `'invoice' & !'has' & 'attachment'` (mail
@@ -3999,8 +4000,7 @@ for the full design.
     when the value is unknown or empty).
     - **Refused (the issue's option 1), not read as the opposite value**
       (its option 2). A 400 can later become an answer without breaking a
-      caller; an answer cannot become a 400. It also keeps `-` meaning one
-      thing: excluding words.
+      caller; an answer cannot become a 400.
     - **Judged on the raw token, so `"-from_me:true"` in quotes stays a
       phrase**: inside quotes a dash is not a negation in the free-text
       reading either (#419), and it is the way left to search for the text.
@@ -4033,14 +4033,34 @@ for the full design.
     - **So unknown is kept**: `-lang:de` keeps mail with no detected
       language, where `lang:de` leaves it out.
     - **They only narrow**, so the ACL clamp needs no change. `-account:`
-      compares names in SQL and needs no resolved ids; a name no account has
-      excludes nothing, which is logged, not refused: a refusal would tell an
-      API user which account names exist.
+      compares names in SQL and needs no resolved ids.
+    - **A name nothing has excludes nothing, and is logged, not refused**
+      (`text_filters.UNKNOWN_NAMES_SQL`: account, folder, label): a refusal
+      would tell an API user which names exist. The positive filter shows the
+      mistake as 0 hits; the exclusion returns a normal page that still holds
+      the trash, so `-folder:Trash` (Gmail's is `[Gmail]/Trash`) is not used
+      as an example anywhere.
+    - **A language that is no two-letter code is refused** (`-lang:german`,
+      `not_lang: "en-US"`), for the same reason. There it leaks nothing.
+      `lang:german` still finds nothing.
+    - **`%`, `_` and `\` are literal in `from`, `to`, `subject` and `label`,
+      filter and exclusion alike** (`text_filters._literal`). They were LIKE
+      wildcards: `-from:john_doe` hid `johnXdoe` as well, unseen, and
+      `label:INBO\` was an unhandled 500 (`InvalidEscapeSequence`), on `main`
+      too, but only in an archive with a folder name that reaches the
+      backslash. The documentation always said "substring". This narrows the
+      positive filters: `label:%Trash%` used to work, undocumented.
+    - **An exclusion next to an `OR` is refused.** It holds for the whole
+      query, so it cannot be one alternative, and lifting it out left the
+      `OR` behind as a required word. One cost: a structured exclusion with a
+      query that starts with a bare `or` is refused as well, because the
+      composer puts filters first; the message says to quote the word. The
+      positive operators still leave the `OR` behind (#500, open).
     - **`MAX_EXCLUSIONS` (100) per query**, refused past it: each is a clause
       with its own parameters, and Postgres takes 65,535 of those.
     - **Two dashes are refused**, since websearch reads `--word` as requiring
-      it. An empty value stays free text like `subject: meeting` (#378), but
-      an empty `-lang:` is refused like `lang:`.
+      it. An empty value is refused too, unlike `subject: meeting` (#378):
+      `-from: alice` as text requires "alice", the opposite of the request.
     - **No structured form for label, account or folder names**, as for the
       positive filters, and none for `folder_ids`.
     - **An operator must be excludable or fixed-shape**: a test fails when a

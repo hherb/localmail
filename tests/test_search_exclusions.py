@@ -3,8 +3,8 @@
 
 """An exclusion returns exactly the mail its filter leaves out (#498).
 
-Every test runs on both retrieval paths: the date walk (no free text) and
-the ranked pool.
+The tests marked ``PATHS`` run on both retrieval paths: the date walk (no
+free text) and the ranked pool.
 """
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ import pytest
 from localmail.config import SearchConfig
 from localmail.db import open_pool
 from localmail.search.embed_worker import run_embed_worker_once
+from localmail.search.query import SearchFilters
+from localmail.search.rewriter import RewriteResult
 from localmail.search.searcher import Searcher
-from localmail.search.text_filters import EXCLUDABLE_OPERATORS
+from localmail.search.text_filters import EXCLUDABLE_OPERATORS, MAX_EXCLUSIONS
 
 #: key -> account, from_addr, from_name, to_addrs, subject, body_lang, file
 #: name, folder. The ``bare`` row holds a NULL wherever the column takes one:
@@ -46,6 +48,15 @@ _CASES: dict[str, tuple[str, set[str]]] = {
     "attachment_name": ("report", {"alice"}),
     "lang": ("en", {"alice", "nameless"}),
 }
+
+#: Values that only look like a match, so both forms must agree on the miss:
+#: a folder and an account are named exactly, and no value is a pattern.
+_NEAR_MISSES: list[tuple[str, str]] = [
+    ("folder", "inbox"), ("account", "ONE"), ("label", "tras"),
+    ("label", "tras_"), ("label", "%"), ("label", "INBO\\"),
+    ("from", "al_ce"), ("from", "%"), ("to", "me%x"), ("subject", "t_x"),
+    ("subject", "invoice\\"),
+]
 
 
 class _Embedder:
@@ -142,6 +153,32 @@ def test_an_exclusion_is_the_complement_of_its_filter(archive, text, op) -> None
 
 
 @PATHS
+@pytest.mark.parametrize("op, value", _NEAR_MISSES)
+def test_a_near_miss_matches_nothing_and_excludes_nothing(
+        archive, text, op, value) -> None:
+    find, _ = archive
+    assert find(f"{text}{op}:{value}") == set()
+    assert find(f"{text}-{op}:{value}") == set(_MAIL)
+
+
+def test_the_pattern_characters_match_themselves(archive, db_conn) -> None:
+    find, _ = archive
+    literal = "100%_off\\now"
+    db_conn.execute(
+        "UPDATE messages SET subject = %s WHERE from_name = 'Bob'", (literal,))
+    db_conn.commit()
+    assert find(f"subject:{literal}") == {"bob"}
+    assert find(f"-subject:{literal}") == set(_MAIL) - {"bob"}
+
+
+@PATHS
+def test_postgres_takes_a_query_at_the_bound(archive, text) -> None:
+    find, _ = archive
+    many = " ".join(f"-from:p{i}" for i in range(MAX_EXCLUSIONS - 1))
+    assert find(f"{text}{many} -from:alice") == set(_MAIL) - {"alice"}
+
+
+@PATHS
 def test_several_exclusions_all_apply(archive, text) -> None:
     find, _ = archive
     assert find(f"{text}-from:alice -from:bob") == {"nameless", "bare"}
@@ -164,13 +201,54 @@ def test_an_exclusion_cannot_widen_the_access_list(archive, text) -> None:
     assert find(f"{text}-account:one", allowed_account_ids=allowed) == set()
 
 
-def test_an_unknown_account_excludes_nothing_and_is_logged(archive, caplog) -> None:
+@pytest.mark.parametrize("op, unknown, known", [
+    ("account", "oen", "one"),
+    ("folder", "inbox", "INBOX"),
+    ("label", "tras_", "trash"),
+])
+def test_an_unknown_name_excludes_nothing_and_is_logged(
+        archive, caplog, op, unknown, known) -> None:
     """The complement of "matches no rows"; the warning is what a typo gets."""
     find, _ = archive
+
+    def warnings() -> list[str]:
+        return [r.getMessage() for r in caplog.records
+                if "excluding nothing" in r.getMessage()]
+
     with caplog.at_level(logging.WARNING, logger="localmail.search.searcher"):
-        assert find("-account:oen") == set(_MAIL)
-    assert any("oen" in r.getMessage() and "excluding nothing" in r.getMessage()
-               for r in caplog.records)
+        find(f"-{op}:{known}")
+        assert warnings() == []
+        assert find(f"-{op}:{unknown}") == set(_MAIL)
+    assert len(warnings()) == 1
+    assert op in warnings()[0] and unknown in warnings()[0]
+
+
+def test_a_smart_rewrite_neither_sees_nor_loses_an_exclusion(
+        db_dsn, db_conn) -> None:
+    """Shown ``-from:alice``, the model could fill in ``from`` with alice."""
+    _, ids = _seed(db_conn)
+    cfg = SearchConfig()
+    run_embed_worker_once(db_conn, cfg, _Embedder())
+    seen: list[str] = []
+
+    class _Rewriter:
+        def rewrite(self, text):
+            seen.append(text)
+            return RewriteResult(rewritten_text="quarterly report",
+                                 expansion_terms=[],
+                                 extracted_filters=SearchFilters())
+
+    pool = open_pool(db_dsn)
+    try:
+        page = Searcher(
+            pool=pool, cfg=cfg, embeddings=_Embedder(), reranker=None,
+            rewriter=_Rewriter(),
+        ).search("quarterly -from:alice", smart=True, allowed_account_ids=None)
+    finally:
+        pool.close()
+    assert seen == ["quarterly"]
+    assert {int(r.message_id) for r in page.results} == {
+        v for k, v in ids.items() if k != "alice"}
 
 
 def test_excluding_a_language_nothing_was_detected_for_says_so(

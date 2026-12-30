@@ -31,8 +31,8 @@ def test_every_operator_is_either_excludable_or_refused_when_negated() -> None:
 
 @pytest.mark.parametrize("op", sorted(EXCLUDABLE_OPERATORS))
 def test_a_negated_text_operator_is_an_exclusion_and_not_text(op: str) -> None:
-    parsed = parse_query(f"invoice -{op}:alice")
-    assert parsed.filters.excluded == (Exclusion(op, "alice"),)
+    parsed = parse_query(f"invoice -{op}:de")
+    assert parsed.filters.excluded == (Exclusion(op, "de"),)
     assert parsed.free_text == "invoice"
 
 
@@ -67,7 +67,6 @@ def test_a_query_of_only_exclusions_has_no_free_text() -> None:
 
 @pytest.mark.parametrize("query", [
     '"-from:alice"',        # a quoted phrase, the way to search for the text
-    "-subject:",            # empty, like the positive `subject: meeting` (#378)
     "pre-from:alice",       # a dash inside a word
     "-re:invoice",          # not an operator
     '-"-from:alice"',       # excludes the phrase: only an unquoted dash negates
@@ -79,9 +78,46 @@ def test_what_stays_free_text(query: str) -> None:
     assert parsed.free_text == query
 
 
-def test_an_empty_language_is_refused_like_the_positive_one() -> None:
-    with pytest.raises(QueryParseError, match="^lang: empty value not allowed"):
-        parse_query("invoice -lang:")
+@pytest.mark.parametrize("op", sorted(EXCLUDABLE_OPERATORS))
+@pytest.mark.parametrize("template", ["-{}: alice", "-{}:", '-{}:" "', "--{}:"])
+def test_a_negated_operator_with_no_value_is_refused(op: str, template: str) -> None:
+    """Unlike ``subject: meeting``, which as text still asks for roughly the
+    right mail: ``-from: alice`` as text requires "alice"."""
+    with pytest.raises(QueryParseError, match=f"^{op}: empty value not allowed"):
+        parse_query(f"invoice {template.format(op)}")
+
+
+def test_a_positive_text_operator_with_no_value_stays_text() -> None:
+    assert parse_query("subject: meeting").free_text == "subject: meeting"
+
+
+@pytest.mark.parametrize("value", ["german", "en-US", "de,en", "d", "d1", "дe"])
+def test_a_language_no_mail_can_have_is_refused(value: str) -> None:
+    """It would exclude nothing, and the answer would not show it."""
+    with pytest.raises(QueryParseError, match="^lang: expected a two-letter"):
+        parse_query(f"invoice -lang:{value}")
+
+
+@pytest.mark.parametrize("query", [
+    "-from:alice OR -from:bob",
+    "invoice OR -from:bob",
+    "invoice or -from:bob receipt",
+    "-from:alice OR invoice",
+])
+def test_an_or_beside_an_exclusion_is_refused(query: str) -> None:
+    """Lifting the exclusion out would leave the ``OR`` behind as a word."""
+    with pytest.raises(QueryParseError, match="^from: .*OR"):
+        parse_query(query)
+
+
+@pytest.mark.parametrize("query, free_text", [
+    ("a OR b -from:bob", "a OR b"),
+    ('"or" -from:bob', '"or"'),
+])
+def test_an_or_elsewhere_is_left_alone(query: str, free_text: str) -> None:
+    parsed = parse_query(query)
+    assert parsed.free_text == free_text
+    assert parsed.filters.excluded == (Exclusion("from", "bob"),)
 
 
 def test_a_doubled_dash_is_refused_rather_than_guessed_at() -> None:
@@ -92,8 +128,8 @@ def test_a_doubled_dash_is_refused_rather_than_guessed_at() -> None:
 
 
 def test_the_number_of_exclusions_is_bounded() -> None:
-    """Each is a predicate with its own parameters, and Postgres takes 65,535
-    of those: past the bound a query is refused, not a 500."""
+    """That Postgres takes a query at the bound is pinned in
+    ``test_search_exclusions``."""
     at_the_bound = " ".join(f"-from:p{i}" for i in range(MAX_EXCLUSIONS))
     assert len(parse_query(at_the_bound).filters.excluded) == MAX_EXCLUSIONS
     with pytest.raises(QueryParseError, match=f"at most {MAX_EXCLUSIONS} "):

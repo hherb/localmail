@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from localmail.api.errors import ValidationFailed
-from localmail.search.query import quoted_filter_value
+from localmail.search.query import is_language_code, quoted_filter_value
 
 #: Structured filters that leave mail out, and the operator each negates
 #: (#498). One per text filter that has a structured form; a label, account
@@ -65,9 +65,9 @@ def language_code(value: Any, key: str) -> str:
 def exclusion_tokens(filters: Mapping[str, Any]) -> list[str]:
     """``-op:value`` for every value of every ``not_…`` filter present.
 
-    ``None`` and an empty list exclude nothing. An empty string is refused,
-    unlike the positive filters': there it is an absent filter for the sake
-    of older clients, and these keys have none.
+    ``None`` and an empty list exclude nothing. An empty string is refused:
+    for ``from``, ``to``, ``subject`` and ``attachment_name`` it is an absent
+    filter for the sake of older clients, and these keys have none.
     """
     tokens: list[str] = []
     for key, op in EXCLUSION_FILTERS.items():
@@ -82,5 +82,8 @@ def exclusion_tokens(filters: Mapping[str, Any]) -> list[str]:
                 raise ValidationFailed(f"{key}: empty value not allowed")
             text = (language_code(value, key) if op == "lang"
                     else quote_value(value, key))
+            if op == "lang" and not is_language_code(text):
+                raise ValidationFailed(
+                    f"{key}: expected a two-letter code such as 'de', got {value!r}")
             tokens.append(f"-{op}:{text}")
     return tokens

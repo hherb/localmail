@@ -174,8 +174,13 @@ def build_mcp_server(
             "`has_attachment=true` for recent mail with attachments. "
             "Filter operators typed here (`from:`, `to:`, `subject:`, "
             "`after:`, `before:`) override the matching parameter below, so "
-            "set a constraint in one place, not both. A `-` in front leaves "
-            "that mail out (`-from:newsletter`, `-folder:Trash`)."))] = "",
+            "set a constraint in one place, not both. A `-` in front of "
+            "`from:`, `to:`, `subject:`, `attachment_name:`, `label:`, "
+            "`folder:`, `account:` or `lang:` leaves that mail out "
+            "(`-from:newsletter`, `-folder:\"[Gmail]/Trash\"`; a folder, "
+            "label or account is named in full, and an unknown name leaves "
+            "nothing out). In front of any other operator, or next to `OR`, "
+            "it is an error."))] = "",
         sort: Annotated[SortMode | None, Field(description=(
             'Result ordering: "rank" (hybrid relevance — what an omitted '
             '`sort` resolves to whenever the query has text to rank, with '
@@ -282,7 +287,8 @@ def build_mcp_server(
             "as `-attachment_name:` in `query`, and added to it."))]
             = None,
         not_lang: Annotated[str | list[str] | None, Field(description=(
-            "Leave out mail detected as this language (ISO 639-1), or as any "
+            "Leave out mail detected as this language (ISO 639-1; anything "
+            "but a two-letter code is an error), or as any "
             "of a list. Mail whose language was not detected is kept. Same "
             "as `-lang:` in `query`, and added to it."))]
             = None,

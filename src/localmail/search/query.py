@@ -258,6 +258,11 @@ def _parse_language(value: str) -> str:
     return normalized
 
 
+def is_language_code(value: str) -> bool:
+    """Whether ``value`` could be in ``messages.body_lang`` (ISO 639-1)."""
+    return len(value) == 2 and value.isascii() and value.isalpha()
+
+
 def _parse_id(value: str, field_name: str) -> int:
     # ASCII digits only, like the wire's parse_int_id: bare int() also takes
     # " 7", "+7", "-1", "1_0" and non-ASCII digits such as "\u0663".
@@ -340,8 +345,11 @@ def _parse_negated(tok: str, raw: str) -> Exclusion | None:
     refused (#364, #378).
 
     Only dashes outside quotes negate: ``"-from:alice"`` is a phrase, and
-    ``-"-from:alice"`` excludes that phrase. An empty value stays free text
-    like the positive operator's (``subject: meeting``, #378).
+    ``-"-from:alice"`` excludes that phrase. An empty value is refused, unlike
+    ``subject: meeting`` (#378), which as text still asks for roughly the
+    right mail: ``-from: alice`` as text requires "alice". So is a language no
+    message can have: ``-lang:german`` would exclude nothing, unseen, where
+    ``lang:german`` visibly finds nothing.
     """
     dashes = len(raw) - len(raw.lstrip(_NEGATION))
     op, sep, value = tok[dashes:].partition(":")
@@ -350,15 +358,39 @@ def _parse_negated(tok: str, raw: str) -> Exclusion | None:
         return None
     if op in _FIXED_SHAPE_OPERATORS:
         raise QueryParseError(_negation_refusal(op, value))
+    if op not in EXCLUDABLE_OPERATORS:
+        return None
+    if not value.strip():
+        raise QueryParseError(
+            f"{op}: empty value not allowed after a leading {_NEGATION!r};"
+            f" write {_NEGATION}{op}:VALUE without a space")
     if op == "lang":
         value = _parse_language(value)
-    if op not in EXCLUDABLE_OPERATORS or not value:
-        return None
+        if not is_language_code(value):
+            raise QueryParseError(
+                f"lang: expected a two-letter code such as 'de', got {value!r}")
     if dashes > 1:
         raise QueryParseError(
             f"{op}: more than one leading {_NEGATION!r} does not exclude;"
             f" write {_NEGATION}{op}:{value}")
     return Exclusion(op, value)
+
+
+def _reject_or_beside_exclusion(
+    left: Exclusion | str | None, right: Exclusion | str,
+) -> None:
+    """Refuse ``OR`` next to an exclusion, given two neighbouring tokens.
+
+    An exclusion holds for the whole query, so it cannot be one alternative of
+    an ``OR``; and once it is lifted out, the ``OR`` left behind is a word the
+    mail must contain. The positive operators still do that (#500).
+    """
+    for one, other in ((left, right), (right, left)):
+        if isinstance(one, Exclusion) and isinstance(other, str) and _is_or(other):
+            raise QueryParseError(
+                f"{one.op}: {_NEGATION}{one.op}: applies to the whole query and"
+                " cannot be joined with OR; to search for the word, quote it:"
+                ' "or"')
 
 
 def _reject_unstorable(tok: str) -> None:
@@ -383,7 +415,7 @@ def _reject_unstorable(tok: str) -> None:
             return
         except UnicodeEncodeError as exc:
             problem = f"a lone surrogate (U+{ord(tok[exc.start]):04X})"
-    op = tok.partition(":")[0].lower() if ":" in tok else ""
+    op = tok.partition(":")[0].lower().lstrip(_NEGATION) if ":" in tok else ""
     field_name = op if op in _OPERATORS else "query"
     raise QueryParseError(f"{field_name}: contains {problem}, which cannot be searched")
 
@@ -393,10 +425,12 @@ def parse_query(query: str) -> ParsedQuery:
 
     Raises ``QueryParseError`` for a malformed date or id, an empty ``lang:``
     or fixed-shape operator (``_FIXED_SHAPE_OPERATORS``), a fixed-shape
-    operator negated with a leading dash, a text one negated with two, more
-    than ``MAX_EXCLUSIONS`` exclusions, an unknown or contradictory ``has:``
-    or ``from_me:``, and a NUL or lone surrogate anywhere in the query. An
-    empty text operator (``subject:``, ``-subject:``) stays free text.
+    operator negated with a leading dash, a text one negated with two or with
+    no value, a negated ``lang:`` that is no language code, an exclusion next
+    to an ``OR``, more than ``MAX_EXCLUSIONS`` exclusions, an unknown or
+    contradictory ``has:`` or ``from_me:``, and a NUL or lone surrogate
+    anywhere in the query. An empty text operator (``subject:``) stays free
+    text.
     """
     free_parts: list[str] = []
     f_account_names: list[str] = []
@@ -409,10 +443,13 @@ def parse_query(query: str) -> ParsedQuery:
     f_from_me: bool | None = None
     f_languages: list[str] = []
     f_excluded: list[Exclusion] = []
+    previous: Exclusion | str | None = None
 
     for tok, raw in _tokenize(query):
         _reject_unstorable(tok)
         exclusion = _parse_negated(tok, raw)
+        _reject_or_beside_exclusion(previous, exclusion or raw)
+        previous = exclusion or raw
         if exclusion is not None:
             if len(f_excluded) == MAX_EXCLUSIONS:
                 raise QueryParseError(

@@ -60,6 +60,8 @@ PARSER_CASES = [
     ("label:a{c}b", "label"),
     ("account:a{c}b", "account"),
     ("folder:a{c}b", "folder"),
+    ("-from:a{c}b", "from"),
+    ("-account_id:1{c}", "account_id"),
     # These four have refusals of their own that share the prefix, so the
     # phrase check is what proves this rule ran first.
     ("has:att{c}", "has"),
@@ -122,6 +124,7 @@ WIRE_CASES = [
     ("x", {"subject": "a{c}b"}, "subject"),
     ("x", {"attachment_name": "a{c}b"}, "attachment_name"),
     ("x", {"lang": "e{c}n"}, "lang"),
+    ("x", {"not_from": "a{c}b"}, "from"),
 ]
 
 
@@ -177,6 +180,7 @@ MCP_CASES = [
     ({"subject": "a{c}b"}, "subject"),
     ({"attachment_name": "a{c}b"}, "attachment_name"),
     ({"lang": "e{c}n"}, "lang"),
+    ({"not_from": "a{c}b"}, "from"),
 ]
 
 

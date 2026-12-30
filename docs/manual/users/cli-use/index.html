@@ -247,15 +247,16 @@ localmail search "that invoice grandma sent last spring" --smart</code></pre>
     ignored.</p>
 
     <p>A minus sign in front of an operator leaves that mail out:
-    <code>invoice -from:newsletter</code>, <code>-folder:Trash</code>,
-    <code>-lang:de</code>. You can use several; all of them apply. It works
+    <code>invoice -from:newsletter</code>, <code>-lang:de</code>,
+    <code>-folder:"[Gmail]/Trash"</code> (the folder's full name). You can use
+    several; all of them apply. It works
     for <code>from:</code>, <code>to:</code>, <code>subject:</code>,
     <code>attachment_name:</code>, <code>label:</code>,
     <code>account:</code>, <code>folder:</code> and <code>lang:</code>. The
     other operators refuse it: write <code>from_me:false</code> or
-    <code>has:no-attachment</code> instead. If the query itself starts with a
-    minus sign, put <code>--</code> before it:
-    <code>localmail search -- "-from:newsletter invoice"</code>.</p>
+    <code>has:no-attachment</code> instead. Put the whole query in quotes. If it
+    starts with a minus sign, also put <code>--</code> before it, after any
+    flags: <code>localmail search -- "-from:newsletter invoice"</code>.</p>
 
     <p>The same filters are available as flags: <code>--from</code>,
     <code>--to</code>, <code>--subject</code>, <code>--after</code>,

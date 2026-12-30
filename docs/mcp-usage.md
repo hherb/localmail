@@ -292,8 +292,11 @@ accounts the token's user has been granted.
 `search` leave out the mail their positive filter would return. Each takes a
 string or a list, and all of them apply: `not_from=["noreply@", "newsletter"]`.
 Mail with no sender, no subject or no detected language is kept. Inside
-`query` the same is `-from:newsletter`, and `-folder:Trash`, `-label:…` and
-`-account:…` work there too.
+`query` the same is `-from:newsletter`, and `-folder:"[Gmail]/Trash"`,
+`-label:…` and `-account:…` work there too. Those three take a full name; one
+that does not exist leaves nothing out, and the answer does not say so. An
+exclusion next to `OR` is an error: leave the `OR` out, since all exclusions
+apply.
 
 ### Mail the user sent: `from_me`
 

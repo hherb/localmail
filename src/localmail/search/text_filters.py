@@ -5,15 +5,16 @@
 
 ``from:alice`` keeps the mail this module's ``from`` predicate holds for;
 ``-from:alice`` keeps the rest. Both read the one predicate, so an exclusion
-is the exact complement of its filter.
+is the exact complement of its filter. (``account:`` resolves its names to
+ids first; ``-account:`` compares the names. A test pins that they agree.)
 
 The complement is ``IS NOT TRUE``, never ``NOT``: a comparison with a NULL
-column is NULL, and so is its ``NOT``, so a message with no display name, no
-subject or no detected language would be in neither half and vanish from the
-answer with nothing said.
+column is NULL, and so is its ``NOT``, so a message with no display name or no
+subject would be in neither half and vanish from the answer with nothing said.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
@@ -27,8 +28,18 @@ class Exclusion(NamedTuple):
     value: str
 
 
+def _literal(value: str) -> str:
+    """``value`` as a LIKE pattern that matches only itself.
+
+    Unescaped, ``-from:john_doe`` also hides ``johnXdoe``, which the answer
+    does not show, and a trailing backslash is an error Postgres raises only
+    on the rows that get that far (``label:INBO\\`` with an INBOX).
+    """
+    return re.sub(r"([\\%_])", r"\\\1", value)
+
+
 def _contains(value: str) -> str:
-    return f"%{value}%"
+    return f"%{_literal(value)}%"
 
 
 #: ``mailboxes`` the message sits in, by name; the comparison follows.
@@ -59,7 +70,7 @@ _PREDICATES: dict[str, tuple[str, Callable[[str], list[Any]]]] = {
     "to": (TO_SQL, lambda v: [_contains(v)]),
     "subject": (SUBJECT_SQL, lambda v: [_contains(v)]),
     "attachment_name": (NAME_CONTAINS_SQL, lambda v: [v]),
-    "label": (LABEL_SQL, lambda v: [v]),
+    "label": (LABEL_SQL, lambda v: [_literal(v)]),
     "folder": (FOLDERS_SQL, lambda v: [[v]]),
     "lang": (LANGUAGES_SQL, lambda v: [[v]]),
     "account": (_ACCOUNT_SQL, lambda v: [v]),
@@ -68,6 +79,17 @@ _PREDICATES: dict[str, tuple[str, Callable[[str], list[Any]]]] = {
 #: The operators ``-op:value`` excludes by. The rest are refused when negated
 #: (``query._FIXED_SHAPE_OPERATORS``, #496).
 EXCLUDABLE_OPERATORS = frozenset(_PREDICATES)
+
+#: For the operators that compare a whole name: which of a list of names
+#: nothing is called. Such an exclusion leaves the answer whole.
+UNKNOWN_NAMES_SQL: dict[str, str] = {
+    op: f"SELECT v FROM unnest(%s::text[]) v WHERE NOT EXISTS ({known})"
+    for op, known in {
+        "account": "SELECT 1 FROM accounts WHERE name = v",
+        "folder": "SELECT 1 FROM mailboxes WHERE name = v",
+        "label": "SELECT 1 FROM mailboxes WHERE lower(name) = lower(v)",
+    }.items()
+}
 
 #: Exclusions one query may hold. Each adds a predicate and its parameters to
 #: every retrieval statement, and Postgres refuses a statement with more than

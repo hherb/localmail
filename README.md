@@ -1141,7 +1141,9 @@ same holds for an operator typed into `query` whose value has a fixed shape:
 an id that is not plain ASCII digits (`account_id:abc`, `account_id:-1`), is a 400. Each used to be
 kept as free text, so `has:"` searched for the word "has"
 ([#378](https://github.com/hherb/localmail/issues/378)). A text operator with
-no value (`subject: meeting`, `reply to: bob`) is still ordinary text. One of
+no value (`subject: meeting`, `reply to: bob`) is still ordinary text.
+In `from:`, `to:`, `subject:` and `label:` the characters `%`, `_` and `\`
+stand for themselves; before `api_minor` 10 they were wildcards. One of
 those fixed-shape operators, or `from_me:`, with a `-` in front
 (`-from_me:true`, `-has:attachment`, `-after:2026-01-01`) is a 400 as well,
 naming the operator and, for `has:` and `from_me:`, the form to write
@@ -1201,8 +1203,13 @@ would return for it:
 
 - In the query text the same is a `-` in front of the operator:
   `-from:newsletter`, `-to:`, `-subject:`, `-attachment_name:`, `-lang:`, and
-  also `-label:`, `-account:` and `-folder:Trash`, which have no structured
+  also `-label:`, `-account:` and `-folder:`, which have no structured
   form. Quote a value with spaces: `-from:"Anna Schmidt"`.
+- Folders, labels and accounts are named in full: Gmail's trash is
+  `-folder:"[Gmail]/Trash"` (`[Gmail]/Bin` in some countries). A name nothing
+  has leaves nothing out; the server logs a warning, the answer does not say.
+- An exclusion holds for the whole query, so `-from:alice OR -from:bob` is a
+  400. Leave the `OR` out: both apply anyway.
 - Every exclusion applies, whether from the filters, the query or both, and
   beside a positive filter on the same field (`from:acme -from:bob`). A query
   holds at most 100; more is a 400.
@@ -1210,7 +1217,10 @@ would return for it:
   detected language is not left out by `not_from`, `not_subject` or
   `not_lang`.
 - `null` and an empty list exclude nothing. An empty string is a 400, and so
-  is `--from:alice` with two dashes.
+  are `-from: alice` with a space after the colon, `--from:alice` with two
+  dashes, and a language that is not a two-letter code (`-lang:german`).
+- The dash is the only negation. `NOT from:alice` and `- from:alice` are the
+  filter `from:alice`, beside the word "not" in the first.
 - An older server refuses the filters with a 400, but reads `-from:alice` in
   the query as words, *requiring* the word "alice", with a 200. Check
   `api_minor` before sending it.
@@ -1768,9 +1778,10 @@ addresses, or the rest; any other value is refused the same way). A `-` in
 front of `has:`, `from_me:`, `after:`, `before:`, `account_id:` or
 `folder_id:` is refused the same way too: write `from_me:false` or
 `has:no-attachment`. A `-` in front of any other operator leaves that mail
-out: `-from:newsletter`, `-folder:Trash`, `-lang:de`; several all apply.
-On the command line a query that *starts* with a dash needs `--` before it:
-`localmail search -- "-from:newsletter invoice"`. Each operator
+out: `-from:newsletter`, `-folder:"[Gmail]/Trash"`, `-lang:de`; several all
+apply. On the command line put the whole query in quotes, and `--` before it
+if it starts with a dash, after any flags:
+`localmail search --format json -- "-from:newsletter invoice"`. Each operator
 may appear multiple times where it makes sense (e.g. multiple `lang:`
 accumulate; `lang:en lang:de` matches either). Bodies shorter than
 `search.body_lang_min_text_chars` (default 20) and detections below

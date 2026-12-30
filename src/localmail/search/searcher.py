@@ -84,6 +84,7 @@ from localmail.search.date_keyset import (
     needs_undated_top_up,
 )
 from localmail.search.attachment_presence import EMBEDDED_ENTRY_SQL, HAS_ATTACHMENT_SQL
+from localmail.search.text_filters import UNKNOWN_NAMES_SQL
 from localmail.search.sender_identity import (
     SENDER_KEY_SQL, fetch_my_addresses, is_from_me,
 )
@@ -809,7 +810,7 @@ class Searcher:
         self._lang_warning_emitted = True
 
     def _resolve_account_names(self, conn: psycopg.Connection, parsed: ParsedQuery) -> ParsedQuery:
-        self._warn_unknown_excluded_accounts(conn, parsed)
+        self._warn_unknown_excluded_names(conn, parsed)
         if not parsed.filters.account_names:
             return parsed
         with conn.cursor() as cur:
@@ -830,24 +831,25 @@ class Searcher:
         ids = list(found.values()) or [_NO_ACCOUNT_SENTINEL]
         return replace(parsed, filters=replace(parsed.filters, accounts=ids))
 
-    def _warn_unknown_excluded_accounts(
+    def _warn_unknown_excluded_names(
         self, conn: psycopg.Connection, parsed: ParsedQuery,
     ) -> None:
-        """Say so when ``-account:NAME`` names no account (#498).
+        """Say so when ``-account:``, ``-folder:`` or ``-label:`` names
+        nothing (#498).
 
-        The filter needs no resolving; it compares names itself. But a typo
-        in it leaves the answer whole, which looks like success.
+        A typo, or ``-folder:Trash`` where Gmail has ``[Gmail]/Trash``, leaves
+        the answer whole, which looks like success. Logged, not refused: a
+        refusal would tell an API user which names exist.
         """
-        names = [e.value for e in parsed.filters.excluded if e.op == "account"]
-        if not names:
-            return
-        rows = conn.execute(
-            "SELECT name FROM accounts WHERE name = ANY(%s)", (names,)).fetchall()
-        unknown = sorted(set(names) - {str(row[0]) for row in rows})
-        if unknown:
-            log.warning(
-                "search: account name(s) %s do not exist; excluding nothing for"
-                " that filter", unknown)
+        for op, sql in UNKNOWN_NAMES_SQL.items():
+            names = [e.value for e in parsed.filters.excluded if e.op == op]
+            if not names:
+                continue
+            unknown = sorted({str(row[0]) for row in conn.execute(sql, (names,))})
+            if unknown:
+                log.warning(
+                    "search: %s name(s) %s do not exist; excluding nothing for"
+                    " that filter", op, unknown)
 
     def _resolve_my_addresses(
         self, conn: psycopg.Connection, parsed: ParsedQuery,

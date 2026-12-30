@@ -121,7 +121,8 @@ def build_query_string(*, free_text: str, filters: dict[str, Any]) -> str:
     filter, because `parse_query` keeps the last value and the free text is
     last. That is the silent last-token-wins #369 exists to end; `has:`
     already refuses a conflict, list-valued filters are unioned, and
-    exclusions (`not_from`, `-from:`) add up.
+    exclusions (`not_from`, `-from:`) add up; `exclusion_tokens` says what an
+    empty one does.
 
     Raises `ValidationFailed` for a key that is not a filter
     (`filter_key_error`) and for a malformed value: dates must be YYYY-MM-DD,

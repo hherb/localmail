@@ -20,7 +20,11 @@ from localmail.db import open_pool
 from localmail.mcp.server import build_mcp_server
 from localmail.search.query import parse_query
 from localmail.search.searcher import Searcher
-from localmail.search.text_filters import EXCLUDABLE_OPERATORS, Exclusion
+from localmail.search.text_filters import (
+    EXCLUDABLE_OPERATORS,
+    MAX_EXCLUSIONS,
+    Exclusion,
+)
 from localmail.serve.app import create_app
 from localmail.serve.routes.version import API_MINOR
 from tests._search_response_fakes import empty_search_response
@@ -38,7 +42,11 @@ def _excluded(filters: dict, free_text: str = "") -> tuple[Exclusion, ...]:
 
 # --- the structured filter ----------------------------------------------------
 
-def test_every_exclusion_filter_names_an_operator() -> None:
+def test_each_exclusion_filter_negates_the_operator_it_is_named_after() -> None:
+    """Written out: every other test here takes its operator from the table."""
+    assert EXCLUSION_FILTERS == {
+        "not_from": "from", "not_to": "to", "not_subject": "subject",
+        "not_attachment_name": "attachment_name", "not_lang": "lang"}
     assert set(EXCLUSION_FILTERS.values()) <= EXCLUDABLE_OPERATORS
 
 
@@ -69,6 +77,11 @@ def test_an_empty_or_non_text_value_is_refused_by_name(
 def test_an_excluded_language_cannot_inject_an_operator(value: str) -> None:
     with pytest.raises(ValidationFailed, match="^not_lang: expected a language code"):
         build_query_string(free_text="", filters={"not_lang": value})
+
+
+def test_a_language_no_mail_can_have_is_refused_by_its_filter_name() -> None:
+    with pytest.raises(ValidationFailed, match="^not_lang: expected a two-letter"):
+        build_query_string(free_text="", filters={"not_lang": ["de", "german"]})
 
 
 def test_a_value_cannot_break_out_of_its_quotes() -> None:
@@ -147,6 +160,22 @@ def test_the_route_refuses_what_it_cannot_honour(client, body, needle) -> None:
     assert r.status_code == 400, r.text
     assert r.headers["content-type"].startswith("application/problem+json")
     assert needle in r.json()["detail"]
+
+
+@KEYS
+def test_the_route_takes_a_list_for_every_exclusion(client, key: str, op: str) -> None:
+    http, ids = client
+    r = http.post("/v1/search", json={"filters": {key: ["de", "fr"]}})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["results"]) == len(ids)
+
+
+def test_the_route_refuses_more_exclusions_than_a_query_may_hold(client) -> None:
+    http, _ = client
+    values = [f"p{i}" for i in range(MAX_EXCLUSIONS + 1)]
+    r = http.post("/v1/search", json={"filters": {"not_from": values}})
+    assert r.status_code == 400, r.text
+    assert f"at most {MAX_EXCLUSIONS} " in r.json()["detail"]
 
 
 def test_the_version_announces_it(client) -> None:

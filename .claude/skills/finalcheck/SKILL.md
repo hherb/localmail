@@ -53,7 +53,7 @@ are not evidence. Prefix every `uv` command with `unset VIRTUAL_ENV &&`.
    - **Linux-only failures** (CI is ubuntu-latest and macOS passes locally): reproduce in Docker
      (`ubuntu:24.04`, with a `pgvector/pgvector:pg18` container for Postgres; start the daemon with
      `open -a Docker`). Don't guess. Note CI installs `--extra mcp` only, so tests needing `[extraction]`
-     are skipped there; a skip count that differs from macOS is expected (see Testing notes in CLAUDE.md).
+     are skipped there; a skip count that differs from macOS is expected (see `docs/dev/testing.md`).
    - **A job that is CANCELLED with no log** means the runner was killed, not that a test was slow.
      Treat it as a code bug: find what killed the runner. Do not rerun it as a flake.
    - If the failure is not caused by the code (runner/infra outage, network flake, a model download that
@@ -70,6 +70,6 @@ are not evidence. Prefix every `uv` command with `unset VIRTUAL_ENV &&`.
      `uv run pytest -q tests/test_acceptance_harness_lock.py` and the harness itself against the test DB.
    - docling / OCR or an `[extraction]` dependency bump: CI does not install `[extraction]`, so run
      `uv run python tests/acceptance/probe_docling_ocr.py` in a worktree venv on `main` and on the branch,
-     and diff the JSON (see the docling notes in CLAUDE.md).
+     and diff the JSON (see the docling notes in `docs/dev/search.md`).
    - Deployment: a merged change only reaches the hosts on deploy. Do not deploy from this skill. Just
      report whether the PR needs a deploy, a migration, or a `uv sync`.

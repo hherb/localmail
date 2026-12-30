@@ -60,8 +60,14 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - `accounts.other_addresses` (migration `0041`), counted by `from_me`. Edited
   in `/admin` and the admin API. Asked for by the operator after the
   Sent-folder check on the Mac.
-- Simulated read-only on the Mac's archive with the seven addresses the check
-  found: 0 sent messages stay unmarked in every account.
+- Simulated read-only on the Mac's archive with the addresses the check
+  found: every message the operator sent is marked. One "sent" message is not
+  theirs and stays unmarked: a mail server's delay notice from 2009 that
+  reuses the Message-ID of a message they did send.
+- **That sent message has no row of its own.** Messages are unique per account
+  by Message-ID, so the notice, stored first, took the Sent label and the
+  original's bytes were never kept. One case known, found only because the
+  sender differs; not filed, needs a decision.
 - Not in the TOML seed or the desktop client's account form.
 
 ## What we shipped in session 114
@@ -139,7 +145,8 @@ into `docs/dev/`.
   new column in every search), restart both agents. `0041` adds one empty
   column; it takes no time.
 - Then list the addresses under each account in `/admin` and run the
-  Sent-folder check. **Acceptance:** 0 unmarked everywhere; `api_minor` 11.
+  Sent-folder check. **Acceptance:** 0 unmarked, except 1 in
+  `List-subscriptions` (the notice above); `api_minor` 11.
 
 ### 0b. **Deploy #499, #501 and the open PR on the DGX** (after the merge; 5 minutes)
 - **First** `grep -E 'fastembed_cache_dir|runtime_dir'

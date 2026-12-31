@@ -29,6 +29,8 @@ src/localmail/
   oauth_gmail.py    # OAuth2 desktop flow + token refresh
   imap_client.py    # open_connection() context manager (password / XOAUTH2)
   imap_dates.py     # pure: aware_internal_date — the one INTERNALDATE rule (#415)
+  message_collision.py # pure: do two mails under one Message-Id look like
+                    #   different messages? For a log line, not a dedup key (#503)
   date_header.py    # pure: parse_date_header — one Date: read for date_sent
                     #   and date_local (#426)
   parser.py         # bytes -> ParsedMessage (pure; no IO; NUL-strip + empty->None)

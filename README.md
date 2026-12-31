@@ -472,6 +472,21 @@ never recover. Live IMAP accounts keep their stored UID exactly — there it is
 the server's own identifier and a clash means something genuinely wrong, which
 should surface rather than be papered over.
 
+**Two different messages with one Message-Id.** localmail stores one message
+per Message-Id and account. Some senders give the same ID to different mails (a
+newsletter that reuses it, a mail server's delivery notice). The first one
+synced is kept, the other is not stored, and its folder is shown on the stored
+one. Each time this happens the log has a WARNING with the folder and UID, so
+you can find the mail on the server:
+
+```bash
+journalctl --user -u localmail-daemon | grep 'share a Message-Id'   # Linux
+```
+
+A mailing list that rewrites the sender or the subject can cause the same line
+for two copies of one message; then nothing is missing. Mail dropped before
+this warning existed is not reported.
+
 **Messages the server won't hand over.** If a fetch returns an empty body,
 localmail asks the server whether the message is still there. If it has been
 deleted meanwhile, sync moves past it. If it is still present — a server hiccup

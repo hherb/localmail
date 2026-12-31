@@ -630,3 +630,32 @@ empty case**, which is why one archive can behave differently on two hosts.
 - **The guard belongs here, not in a pinned interpreter.** A pin is undone by a
   single `uv sync` (see the uv footguns under Commands) while the archive keeps
   ingesting.
+
+### Two different messages under one `Message-Id` (#503)
+
+The dedup key is `(account_id, message_id)`, so a second, different message
+with a stored ID is not kept: only its label is, on the first one's row.
+`sync._report_message_id_collision` makes that visible. It changes nothing
+about what is stored; whether to keep both is still open in #503.
+
+- **The rule is the pure `message_collision.collision_differences`: the sender
+  or the subject differs.** The bytes differ between honest copies too (the
+  Sent copy and the one a mailing list returned), so they only decide whether
+  the comparison runs at all: a copy with the stored `raw_sha256` costs one
+  primary-key lookup.
+- **Sender alone, as #503 proposed, would have missed every pair on the DGX.**
+  Measured 2027-01-01 by reading `From`, `Subject` and `Message-Id` of all
+  39,444 mails in All Mail: no pair with another sender, two pairs with
+  another subject (a newsletter that reuses its ID). The case that led to #503,
+  on the Mac, has another sender. The Mac was not measured.
+- **It is a hint, wrong both ways.** A list that rewrites `From:` or tags the
+  subject makes one message look like two (none on the DGX); two mails with one
+  sender and one subject look like one.
+- **The subject is compared without any white space**: 23 rows stored by an
+  older parser hold it folded differently.
+- **It sits in `process_one_message`**, so the daemon, `localmail sync`,
+  `retry-failed` and the importer all report.
+- **The line names the UID, the folder and the stored row, and quotes neither
+  sender nor subject.** The ID is logged with `%r`, since a stranger chose it.
+  The sha256 is there for counting: one mail in three folders is three lines
+  with one hash.

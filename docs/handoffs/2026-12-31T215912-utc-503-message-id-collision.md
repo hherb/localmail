@@ -3,14 +3,19 @@
 > **Status as of 2027-01-01 (session 116: the DGX deploy checked; a dropped
 > message is now reported).** `main` is **`38adaf9`** (#502 merged). **PR
 > #505** (`fix/503-message-id-collision-visible`) is open, with this handoff:
-> code `a90b9d7`, no migration.
+> code `a90b9d7` and the review round `e976a5c`, no migration.
 >
 > **The DGX runs `38adaf9`** (`api_minor` 11, migration `0041`), deployed
 > 2026-12-31 09:26 AEDT and checked this session. **The Mac was not checked**
 > (not reachable from the DGX); it was last reported on `2906c47`
 > (`api_minor` 10, migration 0040).
 >
-> **Open issues: 24** (#504 is new; #503 stays open).
+> **Open issues: 25** (#504 and #506 are new; #503 stays open).
+>
+> **In progress in another session:** `fix/503-keep-both`
+> (`~/src/localmail-wt/keep-both` on the DGX, based on `e976a5c`), which keeps
+> both messages and replaces the warning of #505. Its handoff supersedes item 4's
+> first point below.
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
@@ -43,8 +48,18 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   s over three connections): no pair with another sender, two pairs with one
   sender and another subject (a newsletter reusing its ID). #503 proposed to
   compare the sender only, which would have reported neither.
-- **Verification (DGX):** 5,705 passed, 2 skipped; mypy no issues in 182
-  files; 10 mutations, each caught. The GUI is untouched and was not run.
+- **Review round, `e976a5c`:** the parser's `{attachments only}` placeholder
+  counts as no subject (a list footer caused a false report); the README says
+  when the line is not written and where it goes; three more tests.
+- **Verification (DGX, on `e976a5c`):** 5,709 passed, 2 skipped; mypy no issues
+  in 182 files; 12 mutations, each caught. The GUI is untouched and was not run.
+
+### #506 filed: a supervised daemon's log is only 200 lines in memory
+
+- With `supervise_daemon = true` (the default) every daemon WARNING is lost
+  after 200 lines or a restart. The DGX is not affected (own unit).
+- What the review found about storage is a comment on #503: `retry-failed`
+  deletes the row of a mail it did not store.
 
 ### #504 filed: stored Message-Ids with a leading space
 
@@ -108,7 +123,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Decide first:** what happens to the removed row's chunks and
   `/v1/changes` entries, and when both rows of a pair are in one folder.
 - **Acceptance:** on a copy of the DGX archive the two counting queries in
-  #504 print 0 afterwards; both labels of a merged pair sit on the older row;
+  #504 give 0 and no rows afterwards; both labels of a merged pair sit on the older row;
   a second run changes nothing; a mail filed under a new label after the
   repair adds no row.
 - Run the counting queries on the Mac too: its number is unknown.
@@ -157,8 +172,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **From #493, none filed:** an index for `from_me:true` if 55 ms on 40k
   messages for an archive with no sent mail matters (on
   `sender_identity.SENDER_KEY_SQL`, next free migration);
-  a Sent-folder check from `mailboxes.flags`; more than one address per
-  account.
+  a Sent-folder check from `mailboxes.flags`.
 - **#485** (attached mails and nested `mixed` parts are stored empty; needs a
   decision on entry order, then a re-parse like #484's).
 - **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
@@ -222,7 +236,8 @@ Mine (session 114; say if you want any changed):
   without breaking a caller, but not the reverse.
 - **`not_` as the prefix, the same name over HTTP and MCP** (`not_from`,
   although MCP's positive filter is `from_addr`).
-- **Unknown is kept by an exclusion**, as above.
+- **Unknown is kept by an exclusion**: `-lang:de` keeps mail with no detected
+  language.
 - **Two dashes are refused**, an empty value too (query and `not_…` filter),
   a language that is no two-letter code, an `OR` next to an exclusion, and
   more than 100 exclusions in one query.
@@ -311,8 +326,8 @@ In this list #477 is merged and deployed on both hosts.
           when nothing matches**: 55 ms on the DGX. With your sent mail
           marked it takes 3.5 ms. The Mac was not measured.
 00000000c. **The Sent-folder check on the Mac found unmarked mail**
-          (item 1). The fix is the account's stored address, or support for
-          several addresses per account.
+          (item 1). The fix is to list the other addresses under the account
+          in `/admin`.
 00000000d. **Mail sent under an address not listed on the account is not
           marked** (`other_addresses`, since `0041`), and only Gmail's own spellings (dots, `+suffix`,
           `googlemail.com`) are folded. And the flag repeats the `From:`
@@ -500,7 +515,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5705 passed, 2 skipped (session 116, on #505, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5709 passed, 2 skipped (session 116, on #505, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database

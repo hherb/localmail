@@ -1,27 +1,23 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2026-12-30 (session 115: the Mac deployed; #501 merged;
-> other sender addresses).** `main` is **`4446b92`** (#501 merged). **A PR
-> from `feat/account-extra-sender-addresses` is open**, with this handoff. It
-> brings migration `0041` and `api_minor` 11.
+> **Status as of 2027-01-01 (session 116: the DGX deploy checked; a dropped
+> message is now reported).** `main` is **`38adaf9`** (#502 merged). **PR
+> #505** (`fix/503-message-id-collision-visible`) is open, with this handoff:
+> code `a90b9d7`, no migration.
 >
-> **The Mac runs `2906c47`** (`api_minor` 10, migration 0040), so it holds
-> all of the December work. **The DGX was not checked this session** (its SSH
-> refused the Mac's login); it was last reported on `39a9857` (`api_minor` 9).
+> **The DGX runs `38adaf9`** (`api_minor` 11, migration `0041`), deployed
+> 2026-12-31 09:26 AEDT and checked this session. **The Mac was not checked**
+> (not reachable from the DGX); it was last reported on `2906c47`
+> (`api_minor` 10, migration 0040).
 >
-> **Open issues: 22.**
+> **Open issues: 24** (#504 is new; #503 stays open).
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
-> **`hherb-dmc` syncs again on the Mac** (seen 2026-12-30), so the expired
-> refresh token carried in earlier handoffs is settled.
->
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
-> the Mac (carried; ask before removing). On the DGX,
-> `~/src/localmail-wt/negated-ops` (this PR's; remove it once #499 is
-> merged) and `~/src/localmail-wt/port-494-notes` (#497's, merged; made by
-> another session, so it was left alone). The `from-me` and
-> `claude-md-split` worktrees are removed.
+> the Mac (carried; ask before removing), and there
+> `../localmail-extra-senders` (#502's, merged). On the DGX only
+> `~/src/localmail-wt/msgid-collision` (#505's; remove it once merged).
 
 ## Project context (1-minute version)
 
@@ -34,138 +30,88 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Tauri 2 + Svelte 5 GUI** under `gui/`.
 - **kastellan** consumes `/v1` over REST with an API key.
 
-## What we shipped this session (115)
+## What we shipped this session (116)
 
-### The Mac deployed (`2906c47`, 19:39 AEDT)
+### PR #505 (open): two different messages under one Message-Id are reported
 
-- Code only: 0 pending migrations, no dependency change. A `pg_dump` was
-  taken first. No message was lost; every worker came back.
-- `backfill-embedded-attachments` changed 13 messages; a dry run then says 0.
-- `[search] fastembed_cache_dir` is now set there, as a full path. It was
-  unset, and part of the model cache had vanished from the temp directory.
+- `a90b9d7`: when a mail is taken for a copy of a stored one but its sender
+  or subject differs, the log has one WARNING with folder, UID and stored row
+  (`share a Message-Id`). Sync, `retry-failed` and imports all report.
+- **What is stored does not change.** #503 stays open for that decision
+  (item 2 below).
+- **Measured first, on the DGX** (read-only, all 39,444 mails in All Mail, 53
+  s over three connections): no pair with another sender, two pairs with one
+  sender and another subject (a newsletter reusing its ID). #503 proposed to
+  compare the sender only, which would have reported neither.
+- **Verification (DGX):** 5,705 passed, 2 skipped; mypy no issues in 182
+  files; 10 mutations, each caught. The GUI is untouched and was not run.
 
-### PR #501 (merged as `4446b92`, not deployed anywhere): `~` in two path settings
+### #504 filed: stored Message-Ids with a leading space
 
-- `[search] fastembed_cache_dir` and `[serve] runtime_dir` expand `~`. The
-  README example for the first has always used one, and got a directory
-  literally named `~` under the working directory.
-- The optional reranker now uses `fastembed_cache_dir` too.
-- The docs give the model's real size (about 1.2 GB) and default location.
-- No migration, no dependency change. A host whose config has a full path, or
-  none, sees no change unless it enables the reranker: that model downloads
-  once more, into the configured directory.
+- 1,811 DGX rows, all stored in July 2026. Dedup does not match them, so a
+  mail seen again is stored twice; two such pairs exist (an old mail filed
+  under a new Gmail label). Not fixed.
 
-### The open PR: other addresses an account sends from
+### The DGX deploy of #499, #501 and #502, checked
 
-- `accounts.other_addresses` (migration `0041`), counted by `from_me`. Edited
-  in `/admin` and the admin API. Asked for by the operator after the
-  Sent-folder check on the Mac.
-- Simulated read-only on the Mac's archive with the addresses the check
-  found: every message the operator sent is marked. One "sent" message is not
-  theirs and stays unmarked: a mail server's delay notice from 2009 that
-  reuses the Message-ID of a message they did send.
-- **That sent message has no row of its own.** Messages are unique per account
-  by Message-ID, so the notice, stored first, took the Sent label and the
-  original's bytes were never kept. One case known, found only because the
-  sender differs; not filed, needs a decision.
-- Not in the TOML seed or the desktop client's account form.
+- `/v1/version`: `38adaf9`, `api_minor` 11. `invoice -from_me:true` exits 2
+  and names `from_me:false`; the 20 hits of `-from:gmail` hold no gmail
+  sender; the Sent-folder check prints 0 unmarked of 3,380.
+- One ERROR in 23 hours: a `horst-gmail` poll pass, `socket error: EOF`
+  while Gmail was greeting. The loop retried; nothing to fix.
 
-## What we shipped in session 114
+## What we shipped in sessions 114 and 115
 
-### PR #499 (open, not merged): #496 and #498, a dash in front of an operator
-
-| SHA | What |
-|---|---|
-| `fe92c59` | #496: `-from_me:`, `-has:`, `-after:`, `-before:`, `-account_id:`, `-folder_id:` are refused by name |
-| `b2be8e2` | the from_me notes that came with #497 say so |
-| `bdce70b` | #498: `-from:` and the other text operators leave mail out |
-| `1c1b56a` | the review's fixes, below |
-| the handoff commits | this file; the first (`fc60cfd`) predates #498 |
-
-- **Both were silent misreadings.** Postgres splits such a token at the
-  colon, so `invoice -has:attachment` required the word "attachment" and
-  `-from:alice` required the word "alice", each with a 200.
-- **#496, refused:** 400 over HTTP and MCP, exit 2 on the CLI. For `has:`
-  and `from_me:` the message gives the form to write.
-- **#498, honoured (your choice, option 2):** `-from:`, `-to:`,
-  `-subject:`, `-label:`, `-account:`, `-folder:`, `-attachment_name:`,
-  `-lang:` in the query; `not_from`, `not_to`, `not_subject`,
-  `not_attachment_name`, `not_lang` (a string or a list) over HTTP and MCP.
-  **`api_minor` 10.**
-- **An exclusion is the exact complement of its filter.** Checked on the
-  live DGX archive for all eight operators. A plain SQL `NOT` would have
-  lost 2,078 of 40,315 messages from any `-from:` search (no display name).
-- **Unknown is kept:** `-lang:de` keeps mail with no detected language.
-- **Speed on the DGX, read-only:** the date page 1 to 16 ms with one
-  exclusion; a ranked search unchanged at about 1.3 s.
-- **Where:** `search/text_filters.py`, `api/filter_values.py`,
-  `query._parse_negated`; the reasons are in `docs/dev/gui-server.md`.
-- **The review (four reviewers) changed behaviour:**
-  - `%`, `_` and `\` are literal in `from`, `to`, `subject` and `label`,
-    **positive filters included**. `-from:john_doe` hid `johnXdoe` too, and
-    `label:INBO\` was a 500, on `main` as well.
-  - Now refused: `-from: alice` (it still required "alice"), `-lang:german`
-    and `not_lang: "en-US"` (they excluded nothing), and an exclusion next
-    to an `OR` (the `OR` became a required word). The positive operators
-    still do the last one: #500, filed.
-  - `-folder:` and `-label:` with a name nothing has log a warning. The docs
-    used `-folder:Trash`, which leaves nothing out on Gmail.
-- **Reviewed and left as it is:** over MCP the string `"null"` for any text
-  parameter is dropped by FastMCP (`subject="null"` too); an unclosed quote
-  runs to the end of the query; in the GUI, Apply turns `--from:o'brien`
-  into an excluded phrase instead of the refusal.
-- **Verification (DGX):** 5,668 passed, 2 skipped; GUI 557 passed (before
-  the review, which did not touch it); mypy no issues in 181 files; 46
-  mutations (14 for #496, 24 for #498, 8 for the review's fixes), each
-  caught. The speed figures above predate the review.
-
-### #494 deployed on the DGX (`39a9857`, 14:30 AEDT)
-
-- No migration. `/v1/version` reports `api_minor` 9.
-- Over HTTPS with a temporary API key (minted for the check, then removed):
-  `from_me: true` paged to the end gives 3,508 hits, none wrong;
-  `from_me: false` gave 2,000 hits over 10 pages, none wrong (not paged to
-  the end). The operator works in a ranked query both ways.
-- The Sent-folder check prints 0 unmarked of 3,380.
-- No WARNING or ERROR in either journal in the 12 minutes after the restart.
-
-### #497 (merged, made by another session)
-
-#495's merge had dropped the developer notes #494 wrote. #497 put them back
-into `docs/dev/`.
+- **#499** (`2906c47`, #496 and #498): `-has:`, `-from_me:`, `-after:` and
+  so on are refused; `-from:`, `-to:`, `-label:` and so on exclude;
+  `not_from` and the others over HTTP and MCP (`api_minor` 10). `%`, `_` and
+  `\` are literal in `from`, `to`, `subject`, `label`.
+- **#501** (`4446b92`): `~` works in `fastembed_cache_dir` and `runtime_dir`;
+  the reranker uses the model cache.
+- **#502** (`38adaf9`): `accounts.other_addresses` (migration `0041`), counted
+  by `from_me`, edited in `/admin` and the admin API. Not in the TOML seed or
+  the desktop client's account form.
+- Details: the handoffs of 2026-12-30 in `docs/handoffs/`.
 
 ## What's next
 
-### 0. **Merge the open PR** (yours)
-- Code, migration, docs and this handoff in one PR. Check CI first. Then
-  `git worktree remove ../localmail-extra-senders` on the Mac.
+### 0. **Merge #505** (yours)
+- Check CI first. Then on the DGX
+  `git worktree remove ~/src/localmail-wt/msgid-collision`.
+- Deploy at your leisure on either host: code only. **Acceptance:** no
+  WARNING or ERROR after the restart other than `share a Message-Id` lines.
 
-### 0a. **Deploy it on the Mac**
+### 0a. **Deploy the Mac** (to `38adaf9` or later)
+- **First** `grep -E 'fastembed_cache_dir|runtime_dir'
+  ~/.config/localmail/config.toml`. If a value starts with `~`, follow
+  README's "Upgrading with a `~` in this setting" before restarting.
 - Pull, `localmail init-db` **before** the restarts (the new code reads the
   new column in every search), restart both agents. `0041` adds one empty
   column; it takes no time.
 - Then list the addresses under each account in `/admin` and run the
   Sent-folder check. **Acceptance:** 0 unmarked, except 1 in
-  `List-subscriptions` (the notice above); `api_minor` 11.
+  `List-subscriptions` (a delivery notice stored under the operator's own
+  Message-ID, the case of #503); `api_minor` 11.
 
-### 0b. **Deploy #499, #501 and the open PR on the DGX** (after the merge; 5 minutes)
-- **First** `grep -E 'fastembed_cache_dir|runtime_dir'
-  ~/.config/localmail/config.toml`. If a value starts with `~`, follow
-  README's "Upgrading with a `~` in this setting" before restarting.
-- One migration, `0041`. Pull, sync, `init-db`, restart both services (the one-line deploy
-  under "Exact commands"), then
-  `git worktree remove ~/src/localmail-wt/negated-ops`.
-- **Acceptance:** `/v1/version` shows the merge commit as `build_hash` and
-  `api_minor` 11. `localmail search 'invoice -from_me:true'` exits 2 and
-  names `from_me:false`. `localmail search -- '-from:gmail'` returns no hit
-  whose sender holds "gmail". No WARNING or ERROR in either journal after
-  the restart.
-- **Then tell kastellan** (yours): it can raise its minimum `api_minor` to
-  9, pass `from_me` through, read the served field and drop its own
-  `/v1/accounts` request (hherb/kastellan PR 1149's workaround). At 10 it
-  can send `not_from` and the others; it must check `api_minor` first, since
-  an older server reads `-from:alice` as requiring the word. A query with
-  `-has:`, `-from_me:`, `-after:` and so on is a 400 from then on.
+### 0b. **Tell kastellan** (yours)
+- It can raise its minimum `api_minor` to 9, pass `from_me` through, read the
+  served field and drop its own `/v1/accounts` request (hherb/kastellan PR
+  1149's workaround). At 10 it can send `not_from` and the others; it must
+  check `api_minor` first, since an older server reads `-from:alice` as
+  requiring the word. A query with `-has:`, `-from_me:`, `-after:` and so on
+  is a 400 now.
+
+### 0c. **#504: repair the stored Message-Ids** (the best next code task)
+- A command with `--dry-run` that rewrites them to what
+  `normalize_message_id` returns, and merges the pairs that exist. Also strip
+  `In-Reply-To` in `parse_message`.
+- **Decide first:** what happens to the removed row's chunks and
+  `/v1/changes` entries, and when both rows of a pair are in one folder.
+- **Acceptance:** on a copy of the DGX archive the two counting queries in
+  #504 print 0 afterwards; both labels of a merged pair sit on the older row;
+  a second run changes nothing; a mail filed under a new label after the
+  repair adds no row.
+- Run the counting queries on the Mac too: its number is unknown.
 
 ### 1. **What is left on the Mac after the deploy**
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -190,6 +136,9 @@ into `docs/dev/`.
   shows them.
 
 ### 3. **`horst-gmail` poll crashes on the Mac** (carried, not looked at)
+- On the DGX the same line is Google closing a connection now and then (six
+  poll passes since 26 December; the five tracebacks read say so, four from
+  IMAP and one from the token request). The Mac's cause is not known.
 - It logged ~30 poll crashes a day from 2026-11-22; three since the 27
   December restart. Check the traceback before assuming a cause.
 - `hherb-dmc` needs no re-authorising: it syncs again.
@@ -197,6 +146,11 @@ into `docs/dev/`.
   renumbering bug #481 fixed did not strike there.
 
 ### 4. **Other candidates**
+- **#503, the storage half (needs your decision):** keep both messages when
+  sender or subject differs? That changes the unique index and needs a rule
+  for which row a reply's `In-Reply-To` means. The DGX has 2 cases in 39,444
+  mails, the Mac at least 1; scanning the Mac the same way would give its
+  number. The mails dropped so far are still on the server.
 - **From #498, none filed:** excluding by folder *id* (`-folder_id:` is
   refused; `-folder:NAME` works); a chip or a form field for exclusions in
   the desktop GUI (typed into the box they work); a `localmail search` flag.
@@ -249,6 +203,16 @@ into `docs/dev/`.
   robustness #226, #225/#227, #200/#211, #206, #204, #25.
 
 ## Rulings made this session
+
+Mine (session 116; say if you want any changed):
+- **The warning compares sender and subject**, not the sender alone.
+- **It quotes neither**, only the IDs needed to find the mail.
+- **No counter besides the log line**; the hash in it lets you count mails
+  rather than folders.
+- **#504 was filed, not added to #505**: merging rows deletes data and needs
+  the decisions above.
+
+## Rulings of earlier sessions
 
 Yours (session 114): #498 is honoured, not refused (option 2).
 
@@ -322,6 +286,13 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 ## Open decisions & risks
 
 In this list #477 is merged and deployed on both hosts.
+
+0000000000a. **Mail that shares its Message-Id with another is still dropped**
+          (#503), only no longer silently. A mailing list that rewrites the
+          subject may log the same line for an honest copy; none of the
+          39,444 DGX mails did.
+0000000000b. **A mail stored in July 2026 can be stored a second time** when
+          it is filed under a new label or imported again (#504).
 
 000000000a. **#499 changes the answer to existing queries.** `-has:…` and
           the like become errors, and `-from:…` now excludes. Whether
@@ -510,7 +481,7 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 
 # Sent-folder check (#493, read-only): mail in a \Sent-flagged folder that
 # from_me does not mark, per account. Expect 0 everywhere (DGX: 0 of 3,380 on
-# 2026-12-30). Run it where the code is #494 or later.
+# 2026-12-30 and 2027-01-01). Run it where the code is #494 or later.
 uv run --no-sync python - <<'PY'
 import pathlib, tomllib, psycopg
 from localmail.search.sender_identity import FROM_ME_SQL, fetch_my_addresses
@@ -529,21 +500,22 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5578 passed, 2 skipped (session 114, on #499, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5705 passed, 2 skipped (session 116, on #505, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
-# localmail_shard_N). Never two on one. Drop the databases and their
+# localmail_shard_N). Write it as a postgresql:// URL: test_db_session_lock.py
+# and test_lock_probe_db.py error on the key=value form. Never two on one. Drop the databases and their
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (181 files on #499)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (182 files on #505)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 passed, 0 errors (DGX, session 114); npm audit last run in session 109
 cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings   # 162 (DGX, session 109)
 ```
 
-The latest migration, with the open PR, is
+The latest migration is
 **`0041_accounts_other_addresses.sql`**; the next free slot is `0042_*.sql`.
-Both hosts have `0040`.
+The DGX has it; the Mac has `0040`.

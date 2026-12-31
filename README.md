@@ -178,6 +178,7 @@ what you want *is* the state of the install.
 | `localmail list-failed-fetches [--account NAME] [--limit K]` | Show messages whose body the server never handed over (sync gave up on them). |
 | `localmail retry-failed-fetches [--account NAME] [--forget] [--older-than-days N] [--dry-run]` | Rewind the affected folders so the next sync re-fetches them; `--forget` drops the records instead. Records clear when the message arrives, so the command is safely re-runnable. |
 | `localmail backfill-internal-date [--account NAME] [--refetch] [--no-ssl]` | Fill `messages.internal_date` from the server's IMAP `INTERNALDATE` (body-free FETCHes). Without `--refetch` only NULL rows are filled; with it every row is re-read and overwritten, which repairs dates stored before #415 (see [Browse & search pagination](#browse--search-pagination)). Covers the live DB accounts; paused accounts only when named with `--account`. Exits 1 when a mailbox could not be read. |
+| `localmail recover-dropped-messages [--account NAME] [--dry-run] [--no-ssl]` | Fetch and store mail that versions before migration `0042` dropped because another mail had the same Message-Id. Needed once; restart the daemon on the new version first. Deletes nothing, safe to interrupt and re-run. Covers the live DB accounts; name a paused one with `--account`. Exits 1 when a mailbox was skipped or a mail could not be stored. See [Recovering from failed messages](#recovering-from-failed-messages). |
 | `localmail backfill-embedded-attachments [--dry-run]` | Mark images embedded in the HTML body on messages stored before the upgrade to `api_minor` 8, so they stop counting as attachments. Needed once; restart the daemon on the new version first. Database only, safe to interrupt and re-run, also after `backfill-nested-attachments` (about 10 s for a 40k-message archive). A part is judged by its own MIME type, as it is when the mail arrives; where only the type says whether a shown part is an image, the stored mail is re-read for it ([#487](https://github.com/hherb/localmail/issues/487)). A message whose mail cannot say (it no longer parses, or does not hold the part) is reported and left as it was. |
 | `localmail backfill-nested-attachments [--dry-run]` | Store the images that sit beside the HTML body in a nested `multipart/related` on messages stored before [#484](https://github.com/hherb/localmail/issues/484) was fixed, so the message view can show them. Needed once; restart the daemon on the new version first. Re-reads every stored mail, writes the missing parts to the blob tree and appends them to the message, so existing attachments keep their index. Safe to interrupt and re-run. A dry run over a 40k-message, 9 GB archive took about 2½ minutes and found 7,122 parts on 2,122 messages, 88 MB of new blobs. |
 | `localmail import PATH --account NAME --kind mbox\|maildir` | Import an mbox file or maildir directory into an existing `archive` account, synchronously. See [Importing archive mail](#importing-archive-mail). |
@@ -252,7 +253,7 @@ operations are exposed as a JSON API under `/v1/admin/users`.
 
 localmail can import existing mbox files or maildir directories into an
 `archive` account. The import is idempotent — already-imported messages are
-skipped via the existing per-account Message-Id / raw-SHA256 dedup, so
+skipped via the per-account dedup live sync uses, so
 re-running is safe. A message that fails to import keeps one `failed_messages`
 row across re-runs (its retry count goes up), and a different failing message
 never takes over that row (#440).
@@ -436,8 +437,8 @@ Gmail requires OAuth2 for IMAP since 2022. To configure an OAuth2 account:
 ### Why deny `\All`?
 
 Gmail surfaces every message under both its INBOX/label folders *and* under
-`[Gmail]/All Mail` (the `\All` special-use folder). localmail dedups by
-Message-Id per account, so the same message in INBOX and All Mail produces
+`[Gmail]/All Mail` (the `\All` special-use folder). localmail stores
+a message once per account, so the same message in INBOX and All Mail produces
 one `messages` row with two `message_labels` rows. That's fine, but
 `All Mail` adds no new information. Excluding it roughly halves the upfront
 sync time.
@@ -472,33 +473,25 @@ never recover. Live IMAP accounts keep their stored UID exactly — there it is
 the server's own identifier and a clash means something genuinely wrong, which
 should surface rather than be papered over.
 
-**Two different messages with one Message-Id.** localmail stores one message
-per Message-Id and account. Some senders give the same ID to different mails (a
-newsletter that reuses it, a mail server's delivery notice). The first one
-synced is kept, the other is not stored, and its folder is shown on the stored
-one. When the sender or the subject differs, localmail logs a WARNING with the
-folder, the UID and the Message-Id, so you can find the mail on the server. For
-an import the UID is localmail's own number: search the imported file for the
-Message-Id instead.
+**Two different messages with one Message-Id.** Some senders give the same ID
+to different mails (a newsletter that reuses it, a mail server's delivery
+notice). localmail keeps both. Two copies count as one message only when sender,
+recipients, subject, date and body are all the same. So a mail that came back
+through a mailing list with a footer added is stored beside the copy you sent.
+
+Before migration `0042` ([#503](https://github.com/hherb/localmail/issues/503))
+only the first mail with an ID was kept. The others are still on your mail
+server. Fetch them once after the upgrade, with the daemon on the new version:
 
 ```bash
-journalctl --user -u localmail.service | grep 'share a Message-Id'   # your unit's name
+uv run localmail recover-dropped-messages --dry-run   # how many there are
+uv run localmail recover-dropped-messages             # store them
 ```
 
-Where the line goes depends on what stored the mail:
-
-- a daemon with a systemd unit of its own: the journal, as above;
-- a daemon that `localmail serve` runs (the default): only the daemon panel in
-  `/admin`, which keeps the last 200 lines;
-- an import started in `/admin`: the output of `localmail serve`;
-- `localmail sync`, `retry-failed` and `import`: your terminal.
-
-An empty search does not prove that nothing was dropped. Two mails with the same
-sender *and* the same subject cannot be told apart and are not reported, and
-mail dropped before this warning existed is reported only if localmail reads it
-again. The other way round, a mailing list that rewrites the sender or the
-subject can cause the line for two copies of one message; then nothing is
-missing.
+It asks the server for the size and date of every mail in every synced folder
+and downloads only those that do not match what is stored (5½ minutes for
+40,000 messages in 93,000 folder entries). For an archive account, import the source again: what is
+stored already is skipped.
 
 **Messages the server won't hand over.** If a fetch returns an empty body,
 localmail asks the server whether the message is still there. If it has been

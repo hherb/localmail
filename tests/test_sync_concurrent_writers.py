@@ -56,23 +56,19 @@ def test_upsert_message_returns_the_winner_id_instead_of_raising(
 
     # Simulate the race: the pre-INSERT existence check misses, so the INSERT
     # runs even though the row is already there.
-    real = sync_mod._existing_message_id
     calls = {"n": 0}
 
-    def miss_once(cur, **kw):
+    def miss(cur, **kw):
         calls["n"] += 1
-        if calls["n"] == 1:
-            return None
-        return real(cur, **kw)
 
-    monkeypatch.setattr(sync_mod, "_existing_message_id", miss_once)
+    monkeypatch.setattr(sync_mod, "find_stored_message", miss)
 
     second_id, inserted_again = upsert_message(
         db_conn, account_id=account_id, parsed=parsed, internal_date=None,
     )
     assert second_id == first_id
     assert inserted_again is False
-    assert calls["n"] == 2  # missed, then re-read the winner
+    assert calls["n"] == 1  # missed; the winner is re-read by its bytes
 
     with db_conn.cursor() as cur:
         cur.execute(
@@ -179,14 +175,7 @@ def test_losing_the_race_records_no_failed_message(
         flags=[], attachments_root=tmp_path,
     )
 
-    real = sync_mod._existing_message_id
-    seen = {"n": 0}
-
-    def miss_once(cur, **kw):
-        seen["n"] += 1
-        return None if seen["n"] == 1 else real(cur, **kw)
-
-    monkeypatch.setattr(sync_mod, "_existing_message_id", miss_once)
+    monkeypatch.setattr(sync_mod, "find_stored_message", lambda cur, **kw: None)
 
     other = sync_mod.upsert_mailbox(
         db_conn, account_id=account_id, name="Archive", delimiter="/", flags=[],

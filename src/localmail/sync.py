@@ -8,8 +8,9 @@ Per-mailbox algorithm:
     2. If UIDVALIDITY changed (or we've never synced this mailbox) -> drop the
        message_labels rows for this mailbox and re-link by re-fetching all UIDs.
     3. Otherwise fetch only UIDs > stored uidnext.
-    4. Per message: upsert into `messages` (per-account dedup by Message-Id, or
-       by raw SHA-256 when Message-Id is absent); upsert `message_labels` row;
+    4. Per message: upsert into `messages` (per-account dedup: the same
+       Message-Id and content, or the same bytes when it has no Message-Id;
+       see `message_identity`); upsert `message_labels` row;
        on first insertion of a message that has attachments, write them under
        the attachments root and store the JSONB index.
     5. Checkpoint mailbox.uidnext every batch so a crash doesn't lose progress.
@@ -44,7 +45,7 @@ from .fetch_retry import (
     record_attempt,
 )
 from .imap_dates import aware_internal_date
-from .message_collision import collision_differences
+from .message_identity import content_differences, message_content
 from .parser import ParsedMessage, parse_message
 from .uids import (
     UID_SEARCH_WINDOW,
@@ -58,6 +59,10 @@ from .uids import (
 log = logging.getLogger(__name__)
 
 BATCH_SIZE = 50
+
+# How many stored mails with one Message-Id a new one is compared with. Bounds
+# the bodies read for one arriving mail when a sender reuses an ID for ever.
+MAX_SAME_ID_COMPARED = 20
 
 
 # --- IMAP client surface we depend on ----------------------------------------
@@ -114,10 +119,16 @@ def upsert_mailbox(
 def _existing_message_id(
     cur: psycopg.Cursor, *, account_id: int, message_id: str | None, raw_sha256: bytes
 ) -> int | None:
+    """The row holding exactly these bytes under this Message-Id, if any."""
+    # Two statements, one per partial unique index: `IS NOT DISTINCT FROM`
+    # would cover both cases and use neither index.
     if message_id is not None:
         cur.execute(
-            "SELECT id FROM messages WHERE account_id=%s AND message_id=%s",
-            (account_id, message_id),
+            """
+            SELECT id FROM messages
+            WHERE account_id=%s AND message_id=%s AND raw_sha256=%s
+            """,
+            (account_id, message_id, raw_sha256),
         )
     else:
         cur.execute(
@@ -129,6 +140,60 @@ def _existing_message_id(
         )
     row = cur.fetchone()
     return row[0] if row else None
+
+
+def _stored_copy_id(
+    cur: psycopg.Cursor, *, account_id: int, message_id: str, raw: bytes
+) -> int | None:
+    """The row that is the same message in other bytes, if any (#503).
+
+    Compares with the newest ``MAX_SAME_ID_COMPARED`` rows of that Message-Id,
+    one body in memory at a time. A copy of an older one is stored again, which
+    loses nothing.
+    """
+    cur.execute(
+        """
+        SELECT id FROM messages WHERE account_id=%s AND message_id=%s
+        ORDER BY id DESC LIMIT %s
+        """,
+        (account_id, message_id, MAX_SAME_ID_COMPARED),
+    )
+    candidates = [int(row[0]) for row in cur.fetchall()]
+    if not candidates:
+        return None
+    content = message_content(raw)
+    differences: tuple[str, ...] = ()
+    for candidate in candidates:
+        cur.execute("SELECT raw_bytes FROM messages WHERE id=%s", (candidate,))
+        row = cur.fetchone()
+        if row is None:  # deleted since the first query
+            continue
+        differences = content_differences(message_content(bytes(row[0])), content)
+        if not differences:
+            return candidate
+    # %r: a stranger chose the ID.
+    log.info(
+        "a different message with the Message-Id %r of stored message %s: "
+        "keeping both (they differ in %s)",
+        message_id, candidates[-1], ", ".join(differences),
+    )
+    return None
+
+
+def find_stored_message(
+    cur: psycopg.Cursor, *, account_id: int, parsed: ParsedMessage
+) -> int | None:
+    """The row ``parsed`` is a copy of, or None when it is not stored yet."""
+    existing = _existing_message_id(
+        cur, account_id=account_id, message_id=parsed.message_id,
+        raw_sha256=parsed.raw_sha256,
+    )
+    if existing is None and parsed.message_id is not None:
+        existing = _stored_copy_id(
+            cur, account_id=account_id, message_id=parsed.message_id,
+            raw=parsed.raw_bytes,
+        )
+    return existing
 
 
 def upsert_message(
@@ -148,12 +213,7 @@ def upsert_message(
     later ``localmail backfill-internal-date`` pass populates it.
     """
     with conn.cursor() as cur:
-        existing = _existing_message_id(
-            cur,
-            account_id=account_id,
-            message_id=parsed.message_id,
-            raw_sha256=parsed.raw_sha256,
-        )
+        existing = find_stored_message(cur, account_id=account_id, parsed=parsed)
         if existing is not None:
             return existing, False
 
@@ -294,51 +354,6 @@ def clear_mailbox_labels(conn: psycopg.Connection, mailbox_id: int) -> None:
 # --- per-message processing (shared by live sync and retry) ------------------
 
 
-def _report_message_id_collision(
-    conn: psycopg.Connection,
-    *,
-    message_db_id: int,
-    mailbox_id: int,
-    uid: int,
-    parsed: ParsedMessage,
-) -> None:
-    """Log a WARNING when ``parsed`` was taken for a copy of the stored row but
-    looks like another message (#503).
-
-    Only its label is kept, so this line is the one trace of it. It names the
-    folder and UID (the server's for a live account, our own for an archive
-    one) and quotes neither sender nor subject.
-    ``raw_sha256`` tells one mail seen in several folders from several mails.
-    """
-    with conn.cursor() as cur:
-        # No row for the usual re-sighting, whose bytes are the stored ones, nor
-        # for mail without a Message-Id, which is matched by its bytes.
-        cur.execute(
-            """
-            SELECT m.from_addr, m.subject, mb.name
-              FROM messages m, mailboxes mb
-             WHERE m.id = %s AND m.raw_sha256 <> %s AND mb.id = %s
-            """,
-            (message_db_id, parsed.raw_sha256, mailbox_id),
-        )
-        row = cur.fetchone()
-    if row is None:
-        return
-    stored_sender, stored_subject, mailbox_name = row
-    differences = collision_differences(
-        stored_sender=stored_sender, stored_subject=stored_subject,
-        sender=parsed.from_addr, subject=parsed.subject,
-    )
-    if differences:
-        log.warning(
-            "UID %s in %r and stored message %s share a Message-Id but differ "
-            "in %s; the stored one is kept and this one is not stored "
-            "(Message-Id %r, sha256 %s)",
-            uid, mailbox_name, message_db_id, ", ".join(differences),
-            parsed.message_id, parsed.raw_sha256.hex(),
-        )
-
-
 def process_one_message(
     conn: psycopg.Connection,
     *,
@@ -370,10 +385,6 @@ def process_one_message(
         uid=uid,
         flags=flags,
     )
-    if not did_insert:
-        _report_message_id_collision(
-            conn, message_db_id=db_id, mailbox_id=mailbox_id, uid=uid, parsed=parsed,
-        )
     if did_insert and parsed.attachments:
         rows = write_attachments(conn, parsed, root=attachments_root)
         set_message_attachments(conn, message_db_id=db_id, rows=rows)

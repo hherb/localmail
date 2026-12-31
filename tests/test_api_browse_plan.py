@@ -230,7 +230,7 @@ def _explain_messages_recent_idx_only(
     """
     competing = [
         "messages_acct_date_idx",
-        "messages_acct_msgid_uniq",
+        "messages_acct_msgid_rawsha_uniq",
         "messages_acct_rawsha_uniq",
         "messages_attachments_gin",
         "messages_body_lang_idx",
@@ -348,7 +348,7 @@ def _explain_mid_keyset_recent_idx_only(
     per-account index."""
     competing = [
         "messages_acct_date_idx",
-        "messages_acct_msgid_uniq",
+        "messages_acct_msgid_rawsha_uniq",
         "messages_acct_rawsha_uniq",
         "messages_attachments_gin",
         "messages_body_lang_idx",
@@ -536,7 +536,7 @@ def _explain_folder_filter_recent_idx_only(
     """
     competing = [
         "messages_acct_date_idx",
-        "messages_acct_msgid_uniq",
+        "messages_acct_msgid_rawsha_uniq",
         "messages_acct_rawsha_uniq",
         "messages_attachments_gin",
         "messages_body_lang_idx",

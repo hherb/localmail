@@ -341,7 +341,7 @@ invariants follow; all are pinned by
   `upsert_message`.
 
   `DO NOTHING` carries **no conflict target**, because the dedup key spans two
-  partial unique indexes (`messages_acct_msgid_uniq`,
+  partial unique indexes (`messages_acct_msgid_rawsha_uniq`,
   `messages_acct_rawsha_uniq`) and one target can't cover both. It therefore
   also swallows a violation of some *other* unique constraint (a desynced
   `messages_id_seq` after a restore without `setval`), so the no-match branch
@@ -633,35 +633,51 @@ empty case**, which is why one archive can behave differently on two hosts.
 
 ### Two different messages under one `Message-Id` (#503)
 
-The dedup key is `(account_id, message_id)`, so a second, different message
-with a stored ID is not kept: only its label is, on the first one's row.
-`sync._report_message_id_collision` makes that visible. It changes nothing
-about what is stored; whether to keep both is still open in #503.
+**Both are kept: losing mail is not acceptable** (operator ruling, 2027-01-01).
+Until migration `0042` the dedup key was `(account_id, message_id)`, so the
+second mail was dropped and only its label survived, on the first one's row.
 
-- **The rule is the pure `message_collision.collision_differences`: the sender
-  or the subject differs.** The bytes differ between honest copies too (the
-  Sent copy and the one a mailing list returned), so they only decide whether
-  the comparison runs at all: a copy with the stored `raw_sha256` costs one
-  extra query, by primary key.
-- **Sender alone, as #503 proposed, would have missed every pair on the DGX.**
-  Measured 2027-01-01 by reading `From`, `Subject` and `Message-Id` of all
-  39,444 mails in All Mail: no pair with another sender, two pairs with
-  another subject (a newsletter that reuses its ID). The case that led to #503,
-  on the Mac, has another sender. The Mac was not measured.
-- **It is a hint, wrong both ways.** A list that rewrites `From:` or tags the
-  subject makes one message look like two (none on the DGX); two mails with one
-  sender and one subject look like one.
-- **`{attachments only}` counts as no subject.** The parser stores it for a mail
-  with attachments and no subject, and a list footer is an attachment to it, so
-  the returned copy of such a mail would look like another message.
-- **The subject is compared without any white space**: 23 rows stored by an
-  older parser hold it folded differently.
-- **It sits in `process_one_message`**, so the daemon, `localmail sync`,
-  `retry-failed` and the importer all report.
-- **The line names the UID, the folder and the stored row, and quotes neither
-  sender nor subject.** The ID is logged with `%r`, since a stranger chose it.
-  The sha256 is there for counting: one mail in three folders is three lines
-  with one hash, and a pass that fetches a mail again (a rolled back batch, a
-  body-fetch hold, a UIDVALIDITY change) logs it again.
-- **For an archive account the UID is ours**, so only the Message-Id helps to
-  find the mail in the imported file.
+- **The rule is the pure `message_identity`**: one message only when sender,
+  recipients, subject, date and body are equal. What may differ is what
+  delivery adds to the header block. In doubt the answer is "different": a
+  second row for one message is visible and harmless, the opposite is silent
+  loss. A mailing list's footer therefore makes a second row.
+- **Measured on the DGX** (2027-01-01, all 39,446 mails in All Mail): four mails
+  had been dropped, and every pair differs in `Date`. Two pairs share the
+  sender but not the subject, one differs only in date and body, and **one only
+  in the date**. No pair differs in the sender, which is all #503 proposed to
+  compare. No honest copy with other bytes turned up, so nothing would have been
+  stored twice.
+- **The body is compared as bytes without white space, not as parsed parts.**
+  The parser reports an attached mail as an empty part (#485), so two mails
+  differing only there would look equal. It also costs nothing on a mail built
+  to be slow to parse.
+- **Always from `raw_bytes`, never from the stored columns**: those hold what the
+  parser of their day made of the mail.
+- **The lookup asks for the same bytes first** (`_existing_message_id`), which
+  answers nearly every re-sighting. Only a miss reads bodies, at most
+  `MAX_SAME_ID_COMPARED` (20), so a sender who reuses one ID for ever cannot
+  make each arrival cost more. A copy of an older one is stored again.
+- **The index holds the raw hash, not the rule.** `messages_acct_msgid_rawsha_uniq`
+  stops two threads from storing the same bytes twice. Two threads that store two
+  *different-bytes* copies of one message at the same moment both succeed: a
+  duplicate, accepted. Gmail serves the same bytes under every label.
+- **Migrate before restarting.** The new code on the old index raises
+  `RuntimeError` for a second mail, which lands in `failed_messages`
+  (`retry-failed` stores it later). The old code on the new index works as it
+  did.
+
+**`localmail recover-dropped-messages`** (`dropped_recovery.py`) gets back what was
+dropped before.
+
+- One FETCH of `RFC822.SIZE` and the `Date` header per mail picks suspects: a UID
+  with no label, or with another size or date than its row. The body decides.
+- **Being a suspect proves nothing**: Gmail reports a wrong `RFC822.SIZE` for
+  33 DGX mails whose bytes are exactly the stored ones.
+- **The UID without a label is the stored mail's.** `message_labels` is keyed by
+  message and mailbox, so the dropped mail's UID overwrote it. `_settle` looks at
+  that other UID first and links this one only if the row has lost its label.
+- A mail with the same size *and* date as the stored one, in a folder that does
+  not hold the stored one, is not found.
+- If storing fails, the wrong label goes anyway: left behind, it would make
+  every `retry-failed` collide on `(mailbox_id, uid)`.

@@ -476,16 +476,29 @@ should surface rather than be papered over.
 per Message-Id and account. Some senders give the same ID to different mails (a
 newsletter that reuses it, a mail server's delivery notice). The first one
 synced is kept, the other is not stored, and its folder is shown on the stored
-one. Each time this happens the log has a WARNING with the folder and UID, so
-you can find the mail on the server:
+one. When the sender or the subject differs, localmail logs a WARNING with the
+folder, the UID and the Message-Id, so you can find the mail on the server. For
+an import the UID is localmail's own number: search the imported file for the
+Message-Id instead.
 
 ```bash
-journalctl --user -u localmail-daemon | grep 'share a Message-Id'   # Linux
+journalctl --user -u localmail.service | grep 'share a Message-Id'   # your unit's name
 ```
 
-A mailing list that rewrites the sender or the subject can cause the same line
-for two copies of one message; then nothing is missing. Mail dropped before
-this warning existed is not reported.
+Where the line goes depends on what stored the mail:
+
+- a daemon with a systemd unit of its own: the journal, as above;
+- a daemon that `localmail serve` runs (the default): only the daemon panel in
+  `/admin`, which keeps the last 200 lines;
+- an import started in `/admin`: the output of `localmail serve`;
+- `localmail sync`, `retry-failed` and `import`: your terminal.
+
+An empty search does not prove that nothing was dropped. Two mails with the same
+sender *and* the same subject cannot be told apart and are not reported, and
+mail dropped before this warning existed is reported only if localmail reads it
+again. The other way round, a mailing list that rewrites the sender or the
+subject can cause the line for two copies of one message; then nothing is
+missing.
 
 **Messages the server won't hand over.** If a fetch returns an empty body,
 localmail asks the server whether the message is still there. If it has been

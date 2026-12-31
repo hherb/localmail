@@ -186,6 +186,9 @@ def _content_id(part: MIMEPart[Any, Any]) -> str | None:
     return strip_nuls(cid) or None
 
 
+#: The subject stored for a mail that has attachments and no subject.
+ATTACHMENTS_ONLY_SUBJECT = "{attachments only}"
+
 #: The name of a part that has none of its own.
 _NAMELESS = "attachment"
 
@@ -313,7 +316,7 @@ def parse_message(raw: bytes) -> ParsedMessage:
     # available verbatim via messages.attachments JSONB + the blobs tree.
     if attachments:
         if not subject_clean:
-            subject_clean = "{attachments only}"
+            subject_clean = ATTACHMENTS_ONLY_SUBJECT
         if not text_clean:
             names = [(strip_nuls(a.filename) or _NAMELESS) for a in attachments]
             text_clean = "{attachments: " + ", ".join(names) + "}"

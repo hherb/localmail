@@ -642,7 +642,7 @@ about what is stored; whether to keep both is still open in #503.
   or the subject differs.** The bytes differ between honest copies too (the
   Sent copy and the one a mailing list returned), so they only decide whether
   the comparison runs at all: a copy with the stored `raw_sha256` costs one
-  primary-key lookup.
+  extra query, by primary key.
 - **Sender alone, as #503 proposed, would have missed every pair on the DGX.**
   Measured 2027-01-01 by reading `From`, `Subject` and `Message-Id` of all
   39,444 mails in All Mail: no pair with another sender, two pairs with
@@ -651,6 +651,9 @@ about what is stored; whether to keep both is still open in #503.
 - **It is a hint, wrong both ways.** A list that rewrites `From:` or tags the
   subject makes one message look like two (none on the DGX); two mails with one
   sender and one subject look like one.
+- **`{attachments only}` counts as no subject.** The parser stores it for a mail
+  with attachments and no subject, and a list footer is an attachment to it, so
+  the returned copy of such a mail would look like another message.
 - **The subject is compared without any white space**: 23 rows stored by an
   older parser hold it folded differently.
 - **It sits in `process_one_message`**, so the daemon, `localmail sync`,
@@ -658,4 +661,7 @@ about what is stored; whether to keep both is still open in #503.
 - **The line names the UID, the folder and the stored row, and quotes neither
   sender nor subject.** The ID is logged with `%r`, since a stranger chose it.
   The sha256 is there for counting: one mail in three folders is three lines
-  with one hash.
+  with one hash, and a pass that fetches a mail again (a rolled back batch, a
+  body-fetch hold, a UIDVALIDITY change) logs it again.
+- **For an archive account the UID is ours**, so only the Message-Id helps to
+  find the mail in the imported file.

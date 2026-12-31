@@ -305,8 +305,9 @@ def _report_message_id_collision(
     """Log a WARNING when ``parsed`` was taken for a copy of the stored row but
     looks like another message (#503).
 
-    Only its label is kept, so this line is the one trace of it. It names where
-    to find the mail on the server and quotes neither sender nor subject.
+    Only its label is kept, so this line is the one trace of it. It names the
+    folder and UID (the server's for a live account, our own for an archive
+    one) and quotes neither sender nor subject.
     ``raw_sha256`` tells one mail seen in several folders from several mails.
     """
     with conn.cursor() as cur:

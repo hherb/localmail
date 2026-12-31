@@ -20,6 +20,8 @@ both had the *same* sender: a newsletter that reuses its Message-Id.
 
 from __future__ import annotations
 
+from .parser import ATTACHMENTS_ONLY_SUBJECT
+
 #: The names a report uses for what differs.
 SENDER = "sender"
 SUBJECT = "subject"
@@ -31,7 +33,12 @@ def _sender_key(sender: str | None) -> str:
 
 def _subject_key(subject: str | None) -> str:
     """Without any white space: rows stored by an older parser hold the same
-    subject folded differently, so its position and amount say nothing."""
+    subject folded differently, so its position and amount say nothing.
+
+    The parser's placeholder counts as no subject: a list footer is an
+    attachment to the parser, so only the returned copy may carry it."""
+    if subject == ATTACHMENTS_ONLY_SUBJECT:
+        return ""
     return "".join((subject or "").split()).casefold()
 
 

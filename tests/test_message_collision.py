@@ -9,6 +9,7 @@ The dedup itself is unchanged: the first one stored keeps the row.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from email.message import EmailMessage
 from pathlib import Path
@@ -17,11 +18,14 @@ import psycopg
 import pytest
 
 from localmail import sync as sync_mod
+from localmail.importer import runner
 from localmail.message_collision import SENDER, SUBJECT, collision_differences
+from localmail.parser import ATTACHMENTS_ONLY_SUBJECT
 from localmail.sync import process_one_message
 
 from . import _eml
 from ._fake_imap import FakeIMAPClient
+from .test_importer_runner import _TW, _archive, _conn_factory, _job, _make_mbox, _read_job
 from .test_sync import _ensure_account, _sync, make_account
 
 COLLISION_LOGGER = "localmail.sync"
@@ -64,6 +68,10 @@ def _mail(
         ((None, None), ("", " "), ()),
         ((None, "Hi"), ("a@x", "Hi"), (SENDER,)),
         (("a@x", None), ("a@x", "Hi"), (SUBJECT,)),
+        # A list footer is a part of its own, so the parser gives the returned
+        # copy of a mail without a subject its placeholder.
+        (("a@x", None), ("a@x", ATTACHMENTS_ONLY_SUBJECT), ()),
+        (("a@x", ATTACHMENTS_ONLY_SUBJECT), ("a@x", "Hi"), (SUBJECT,)),
     ],
 )
 def test_collision_differences(
@@ -108,6 +116,7 @@ def _collisions(caplog: pytest.LogCaptureFixture) -> list[str]:
         (_mail(subject="Another month"), "subject"),
         (_mail(sender="mailer-daemon@example.net", subject="Delayed"), "sender, subject"),
     ],
+    ids=["sender", "subject", "both"],
 )
 def test_a_different_message_under_a_stored_id_is_reported(
     db_conn: psycopg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture,
@@ -117,8 +126,17 @@ def test_a_different_message_under_a_stored_id_is_reported(
     with caplog.at_level(logging.WARNING, logger=COLLISION_LOGGER):
         second_id, inserted = _store(db_conn, tmp_path, second, folder="Sent", uid=42)
 
-    # What is stored does not change: the first one keeps the row.
+    # What is stored does not change: the first one keeps the row, and the
+    # second one's folder is shown on it.
     assert (second_id, inserted) == (first_id, False)
+    rows = db_conn.execute("SELECT id, raw_sha256 FROM messages").fetchall()
+    assert rows == [(first_id, hashlib.sha256(_mail()).digest())]
+    labels = db_conn.execute(
+        "SELECT mb.name, ml.uid FROM message_labels ml"
+        " JOIN mailboxes mb ON mb.id = ml.mailbox_id"
+        " WHERE ml.message_id = %s ORDER BY mb.name", (first_id,),
+    ).fetchall()
+    assert labels == [("INBOX", 1), ("Sent", 42)]
     (line,) = _collisions(caplog)
     assert f"differ in {named};" in line
     assert f"message {first_id}" in line
@@ -170,6 +188,20 @@ def test_another_copy_of_the_same_message_is_not_reported(
     assert _collisions(caplog) == []
 
 
+def test_the_same_bytes_are_never_a_collision_however_the_row_was_parsed(
+    db_conn: psycopg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An older parser may have stored other values for the very same mail."""
+    first_id, _ = _store(db_conn, tmp_path, _mail(), folder="INBOX", uid=1)
+    db_conn.execute(
+        "UPDATE messages SET subject = 'older parse', from_addr = NULL WHERE id = %s",
+        (first_id,),
+    )
+    with caplog.at_level(logging.WARNING, logger=COLLISION_LOGGER):
+        _store(db_conn, tmp_path, _mail(), folder="Work", uid=7)
+    assert _collisions(caplog) == []
+
+
 def test_messages_without_an_id_are_never_a_collision(
     db_conn: psycopg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -194,3 +226,20 @@ def test_a_sync_reports_it_and_carries_on(
     row = db_conn.execute("SELECT count(*) FROM failed_messages").fetchone()
     assert row is not None
     assert row[0] == 0
+
+
+def test_an_import_reports_it_and_counts_a_duplicate(
+    db_conn: psycopg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    path = _make_mbox(tmp_path, _mail(), _mail(subject="Another month"))
+    job_id = _job(db_conn, _archive(db_conn), path)
+    with caplog.at_level(logging.WARNING, logger=COLLISION_LOGGER):
+        runner.run_import(
+            _conn_factory, job_id, attachments_root=tmp_path / "b",
+            checkpoint_every=50, checkpoint_seconds=3600, **_TW,
+        )
+    assert len(_collisions(caplog)) == 1
+    job = _read_job(db_conn, job_id)
+    assert (job["status"], job["inserted"], job["skipped_dup"], job["failed"]) == (
+        "completed", 1, 1, 0,
+    )

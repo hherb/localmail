@@ -3,7 +3,7 @@
 > **Status as of 2027-01-01 (session 117: #507 merged and deployed on the DGX;
 > stored Message-Ids can be repaired).** `main` is **`1c0ea72`** (#507 merged).
 > **PR #508** (`fix/504-repair-message-ids`) is open, with this handoff: code
-> `fc3eb0a` and the review round `455f081`, no migration.
+> `fc3eb0a` and the review rounds `455f081` and `1458fb6`, no migration.
 >
 > **The DGX runs `1c0ea72`** (`api_minor` 11, migration `0042`), deployed
 > 2027-01-01 11:47 AEDT, and `recover-dropped-messages` has run there. **The Mac
@@ -41,13 +41,18 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Review round, `455f081`:** each pair is printed as soon as it is committed;
   the surviving row takes over the only known `internal_date`; the one race left
   is documented (see the risks).
+- **Second review round, `1458fb6`:** no data loss or wrong merge found. A row that
+  is gone at the write is counted and the command exits 1; without migration 0042
+  it names `init-db`; the parser drops NULs before it strips an id; the docs say to
+  restart the daemon first. The runbook's index check did not work (`\\di`).
 - **Verified on a restored copy of the DGX archive:** 1,809 ids and 825
   In-Reply-Tos repaired, 2 pairs merged, 12 s; no padded id left; 96,357 labels
   before and after; a second run changes nothing (run on `fc3eb0a`). All 1,811
-  mails, seen again, are matched to their own row. **It has not run on a live archive yet**; the dry run
-  on the live DGX one (read-only, 1 s) gives the same numbers.
-- **Tests (DGX):** 5,768 passed, 2 skipped; mypy no issues in 184 files;
-  23 mutations, each caught. The GUI is untouched and was not run.
+  mails, seen again, are matched to their own row. **It has not run on a live
+  archive yet**; the dry run on the live DGX one (read-only, 1 s, repeated on
+  `1458fb6`) gives the same numbers.
+- **Tests (DGX):** 5,785 passed, 2 skipped; mypy no issues in 184 files;
+  23 mutations and 12 more in the second round, each caught. The GUI is untouched and was not run.
 
 ### #507 merged (`1c0ea72`) and deployed on the DGX
 
@@ -316,7 +321,7 @@ In this list #477 is merged and deployed on both hosts.
           only when both are in one folder** (#507).
 0000000000b. **One race in `repair-message-ids`**: sync about to label a row that is merged
           away puts that mail into `failed_messages` (`ForeignKeyViolation`).
-          `retry-failed` settles it, without the flags. Nothing is lost.
+          `retry-failed` settles it, without the flags. No mail is lost.
 0000000000b2. **Until `repair-message-ids` has run on a host**, a mail stored there
           in July 2026 can be stored a second time (#504).
 0000000000c. **A client that remembers a merged row's id gets a 404** (#508). On the
@@ -529,7 +534,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,768 passed, 2 skipped (session 117, on #508, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,785 passed, 2 skipped (session 117, on #508, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database

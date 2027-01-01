@@ -320,11 +320,26 @@ not read is never marked.
 `POST /v1/search` also accepts `fields` (project each hit to the named keys,
 including the opt-in `snippet`, `attachment_filename`, `attachments` and
 `date_local`) and `snippet_chars` (snippet window width). **The MCP `search`
-tool takes neither.** `/v1/version` advertises one server-wide `api_minor`, so
-an agent that sees it and passes `fields` over MCP gets no error: the MCP SDK
-silently drops tool arguments it does not declare (#368). Over MCP every hit
+tool takes neither**, and refuses them like any argument it does not declare,
+whatever `api_minor` the server advertises on `/v1/version`. Over MCP every hit
 carries the default key set; use the HTTP route if you need projection or a
 sized snippet.
+
+### Unknown arguments are refused
+
+A call with an argument the tool does not declare fails, and the error names it
+and lists what the tool takes:
+
+```
+search: unknown argument 'has_attachments' (did you mean 'has_attachment'?); supported: account_ids, …
+```
+
+This holds for every tool and whatever the value, `null` included. Nothing is
+searched. Two slips it catches: `filters` (the filters of `POST /v1/search` are
+separate arguments here) and `from` (here it is `from_addr`). Each tool's
+`inputSchema` carries `"additionalProperties": false`; where it is missing, the
+server is an older one that ignores unknown arguments and answers as if they had
+not been sent.
 
 ### Paging
 

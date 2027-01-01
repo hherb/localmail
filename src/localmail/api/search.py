@@ -9,7 +9,6 @@ flattened into a cursor string.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from collections.abc import Mapping
 from datetime import datetime
@@ -66,6 +65,7 @@ from localmail.search.searcher import (
     SortMode,
     SortOrder,
 )
+from localmail.unknown_names import unknown_names_error
 
 
 _SUPPORTED_FILTER_KEYS = frozenset({
@@ -85,17 +85,9 @@ def filter_key_error(filters: Mapping[str, object]) -> str | None:
     likely slip is sending the hit field's name, ``has_attachments``, where
     the filter is ``has_attachment`` (the one #364 reports).
     """
-    unknown = sorted(str(k) for k in filters if k not in _SUPPORTED_FILTER_KEYS)
-    if not unknown:
-        return None
-    supported = sorted(_SUPPORTED_FILTER_KEYS)
-    described = []
-    for key in unknown:
-        close = difflib.get_close_matches(key, supported, n=1, cutoff=0.8)
-        described.append(f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key))
-    noun = "key" if len(unknown) == 1 else "keys"
-    return (f"filters: unknown {noun} {', '.join(described)}; "
-            f"supported: {', '.join(supported)}")
+    error = unknown_names_error(
+        map(str, filters), supported=_SUPPORTED_FILTER_KEYS, noun="key")
+    return None if error is None else f"filters: {error}"
 
 
 def build_query_string(*, free_text: str, filters: dict[str, Any]) -> str:

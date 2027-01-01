@@ -166,6 +166,10 @@ Header: Authorization: Bearer &lt;token&gt;</code></pre>
         agent is allowed to read.</td></tr>
     </table>
 
+    <p>An argument a tool does not know is an error that names it. A mistyped
+    filter is never skipped in silence, so an assistant cannot mistake
+    unfiltered results for filtered ones.</p>
+
     <div class="callout warn">
       <span class="label">Attachments are never raw bytes over MCP</span>
       <p>An agent can read an attachment's extracted text or metadata, but not

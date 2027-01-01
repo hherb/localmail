@@ -1236,7 +1236,8 @@ for the full design.
     over `/mcp` has it **silently dropped**: FastMCP's `ArgModelBase` sets no
     `extra` and there is no per-tool hook (#368). Widening the MCP tool is
     its own slice; until then the version counter over-promises on that
-    transport.
+    transport. (**Corrected by #368's fix**: refused by name now, not dropped;
+    see `docs/dev/mcp.md`.)
   - **`snippet_width_chars` is floored at 1**, beside `snippet_max_chars`'s
     own `ge=1`. `_snippet_width` returns the configured width *unchecked*
     whenever a caller states nothing, so a non-positive default empties every
@@ -4109,7 +4110,8 @@ for the full design.
       scroll on any 400, which is the right reading of a schema error too.
     - **An unknown MCP tool argument is still dropped (#368).** FastMCP's
       `ArgModelBase` sets no `extra`, and there is no supported per-tool
-      hook, so "refused" is an HTTP property today.
+      hook, so "refused" is an HTTP property today. (**Fixed since**: refused
+      over MCP too, see `docs/dev/mcp.md`.)
     - **`tests/test_serve_search_request_keys.py` reads the GUI's Rust wire
       structs** and requires every field to be a supported key. With
       refusal, a Rust field the server lacks turns every GUI search into a

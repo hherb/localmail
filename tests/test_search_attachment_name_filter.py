@@ -112,8 +112,8 @@ def test_it_restricts_a_text_search_too(archive) -> None:
 
 
 def test_the_mcp_search_tool_forwards_it(db_dsn, monkeypatch) -> None:
-    """Through ``call_tool``, so an unwired parameter cannot pass: the SDK
-    drops an argument the tool does not declare (#368)."""
+    """Through ``call_tool``, so an unwired parameter cannot pass: an
+    argument the tool does not declare is refused (#368)."""
     pytest.importorskip("mcp")
     import asyncio
 

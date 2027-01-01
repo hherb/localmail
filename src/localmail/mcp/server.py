@@ -7,7 +7,8 @@ Each tool resolves the authenticated user from the request's access token
 (minted by `LocalmailTokenVerifier`), derives that user's allowed account ids,
 and delegates to the transport-free tool bodies in `localmail.mcp.tools`.
 Domain errors are mapped to `ToolError` so the agent sees a clean message
-instead of a stack trace.
+instead of a stack trace. An argument a tool does not declare is refused by
+name (`StrictFastMCP`).
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from localmail.header_block import HeaderMode
 import localmail.mcp.tools as tools
 from localmail.mcp.auth import LocalmailTokenVerifier, user_id_from_access_token
 from localmail.mcp.discovery import accepted_resources_for, mcp_resource_url
+from localmail.mcp.strict_tools import StrictFastMCP
 from localmail.search.searcher import Searcher
 from localmail.search.sort_axes import SortMode, SortOrder
 
@@ -139,14 +141,14 @@ def build_mcp_server(
             enabled=True
         )
         auth_settings.revocation_options = RevocationOptions(enabled=True)
-        server = FastMCP(
+        server = StrictFastMCP(
             SERVER_NAME,
             auth_server_provider=auth_server_provider,
             auth=auth_settings,
             **common_kwargs,
         )
     else:
-        server = FastMCP(
+        server = StrictFastMCP(
             SERVER_NAME,
             token_verifier=LocalmailTokenVerifier(
                 pool, accepted_resources=accepted_resources_for(config)

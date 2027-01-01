@@ -24,6 +24,8 @@ src/localmail/
                     #   directory_exposure (#246)
   secrets_file.py   # FileSecretStore — the 0600 file backend for headless hosts
   secrets_migrate.py # pure planner for `migrate-secrets` (keyring → file)
+  unknown_names.py  # pure: unknown_names_error — wording for a refused filter
+                    #   key or MCP argument (#364, #368)
   account_names.py  # pure: account_name_error — blank / length / no ':' (#217)
   account_seed.py   # init-db's TOML → DB account seed (plan_account_seed + seed_accounts)
   oauth_gmail.py    # OAuth2 desktop flow + token refresh
@@ -114,6 +116,7 @@ src/localmail/
     daemon_supervisor.py, daemon_control_socket.py   # Plane B (2B.4/2B.5)
     tls.py, middleware.py
   mcp/              # MCP server mounted at /mcp: server.py (FastMCP tools),
+                    #   strict_tools.py (refuses undeclared arguments, #368),
                     #   tools.py (transport-free wrappers), auth.py (opaque
                     #   bearer verifier), discovery.py (RFC 9728), oauth/ (the
                     #   opt-in authorization server, incl. resource_indicator.py)

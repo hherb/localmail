@@ -33,13 +33,15 @@ index `api_tokens_one_key_per_service_user`, and extended `api_users` with
 `is_service` (default FALSE — an API key's principal, never a person).
 Migration `0041_accounts_other_addresses.sql` added `accounts.other_addresses`
 (a JSON array, by CHECK; NULL = none), the addresses besides `email_address`
-that count as the owner's for `from_me`. Dedup model:
+that count as the owner's for `from_me`. Migration
+`0042_messages_same_id_kept_apart.sql` replaced the unique index on
+`(account_id, message_id)` by one that adds `raw_sha256`. Dedup model:
 
-- **Messages — per-account, by `Message-Id`**: same Message-Id in INBOX + 3
+- **Messages — per-account, by `Message-Id` and content**: same Message-Id in INBOX + 3
   Gmail labels produces one `messages` row + four `message_labels` rows. The
   same Message-Id on a different account is a separate `messages` row
-  (provenance preserved). Two *different* messages with one Message-Id share
-  a row too, and the second is only logged (#503, `docs/dev/sync.md`).
+  (provenance preserved). Two *different* messages with one Message-Id are two
+  rows (#503, `docs/dev/sync.md`), so **`message_id` is not unique per account**.
 - **Messages — fallback when no Message-Id**: dedup by SHA-256 of the raw
   RFC822 bytes (`messages.raw_sha256`, partial unique index when
   `message_id IS NULL`).

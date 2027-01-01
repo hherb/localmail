@@ -1,28 +1,25 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2027-01-01 (session 116: the DGX deploy checked; a dropped
-> message is now reported).** `main` is **`38adaf9`** (#502 merged). **PR
-> #505** (`fix/503-message-id-collision-visible`) is open, with this handoff:
-> code `a90b9d7` and the review round `e976a5c`, no migration.
+> **Status as of 2027-01-01 (session 116: two mails with one Message-Id are
+> both kept).** `main` is **`38adaf9`** (#502 merged). **PR #507**
+> (`fix/503-keep-both`) is open, with this handoff: code `4bd4e8a`, migration
+> **`0042`**. It contains **PR #505** (also open) and replaces its warning, so
+> merging #507 alone is enough.
 >
 > **The DGX runs `38adaf9`** (`api_minor` 11, migration `0041`), deployed
 > 2026-12-31 09:26 AEDT and checked this session. **The Mac was not checked**
 > (not reachable from the DGX); it was last reported on `2906c47`
 > (`api_minor` 10, migration 0040).
 >
-> **Open issues: 25** (#504 and #506 are new; #503 stays open).
->
-> **In progress in another session:** `fix/503-keep-both`
-> (`~/src/localmail-wt/keep-both` on the DGX, based on `e976a5c`), which keeps
-> both messages and replaces the warning of #505. Its handoff supersedes item 4's
-> first point below.
+> **Open issues: 25** (#504 and #506 are new; #507 closes #503).
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing), and there
 > `../localmail-extra-senders` (#502's, merged). On the DGX only
-> `~/src/localmail-wt/msgid-collision` (#505's; remove it once merged).
+> `~/src/localmail-wt/msgid-collision` (#505's) and
+> `~/src/localmail-wt/keep-both` (#507's); remove both once merged.
 
 ## Project context (1-minute version)
 
@@ -37,29 +34,31 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What we shipped this session (116)
 
-### PR #505 (open): two different messages under one Message-Id are reported
+### PR #507 (open): both of two different mails under one Message-Id are kept
 
-- `a90b9d7`: when a mail is taken for a copy of a stored one but its sender
-  or subject differs, the log has one WARNING with folder, UID and stored row
-  (`share a Message-Id`). Sync, `retry-failed` and imports all report.
-- **What is stored does not change.** #503 stays open for that decision
-  (item 2 below).
-- **Measured first, on the DGX** (read-only, all 39,444 mails in All Mail, 53
-  s over three connections): no pair with another sender, two pairs with one
-  sender and another subject (a newsletter reusing its ID). #503 proposed to
-  compare the sender only, which would have reported neither.
-- **Review round, `e976a5c`:** the parser's `{attachments only}` placeholder
-  counts as no subject (a list footer caused a false report); the README says
-  when the line is not written and where it goes; three more tests.
-- **Verification (DGX, on `e976a5c`):** 5,709 passed, 2 skipped; mypy no issues
-  in 182 files; 12 mutations, each caught. The GUI is untouched and was not run.
+- **Your ruling on #503: losing mail is not acceptable.** Two mails are one
+  message only when sender, recipients, subject, date and body are equal.
+- **Migration `0042`** puts the raw hash into the unique index (0.07 s for
+  40,000 rows). **Run it before restarting**: the new code on the old index
+  sends a second mail to `failed_messages`.
+- **`localmail recover-dropped-messages [--dry-run]`** fetches what was dropped
+  before. The dry run on the live DGX archive (read-only, 333 s, 93,316 folder
+  entries) finds **four mails**. Two differ from the stored one in the subject,
+  one only in date and body, one only in the date.
+- **Verification (DGX):** 5,727 passed, 2 skipped, plus one test added after;
+  mypy no issues in 183 files; 21 mutations, each caught. **The recovery has not
+  written to a real archive yet.** The GUI is untouched and was not run.
+- Two sessions worked on this branch's worktree at once this morning; mine had
+  uncommitted edits under the other's tests. Both suites named here ran apart.
+
+### PR #505 (open, contained in #507)
+
+- `a90b9d7`, `e976a5c`: a warning for each dropped mail. Superseded the same day.
 
 ### #506 filed: a supervised daemon's log is only 200 lines in memory
 
 - With `supervise_daemon = true` (the default) every daemon WARNING is lost
   after 200 lines or a restart. The DGX is not affected (own unit).
-- What the review found about storage is a comment on #503: `retry-failed`
-  deletes the row of a mail it did not store.
 
 ### #504 filed: stored Message-Ids with a leading space
 
@@ -90,23 +89,26 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What's next
 
-### 0. **Merge #505** (yours)
-- Check CI first. Then on the DGX
-  `git worktree remove ~/src/localmail-wt/msgid-collision`.
-- Deploy at your leisure on either host: code only. **Acceptance:** no
-  WARNING or ERROR after the restart other than `share a Message-Id` lines.
+### 0. **Merge #507** (yours)
+- Check CI first. #505 then shows as merged too; if not, close it. On the DGX
+  remove both worktrees (`git worktree remove …`) and the local branches.
 
-### 0a. **Deploy the Mac** (to `38adaf9` or later)
-- **First** `grep -E 'fastembed_cache_dir|runtime_dir'
+### 0a. **Deploy, on each host: migrate, restart, recover**
+- On the Mac **first** `grep -E 'fastembed_cache_dir|runtime_dir'
   ~/.config/localmail/config.toml`. If a value starts with `~`, follow
-  README's "Upgrading with a `~` in this setting" before restarting.
-- Pull, `localmail init-db` **before** the restarts (the new code reads the
-  new column in every search), restart both agents. `0041` adds one empty
-  column; it takes no time.
-- Then list the addresses under each account in `/admin` and run the
-  Sent-folder check. **Acceptance:** 0 unmarked, except 1 in
-  `List-subscriptions` (a delivery notice stored under the operator's own
-  Message-ID, the case of #503); `api_minor` 11.
+  README's "Upgrading with a `~` in this setting" before restarting. (The DGX
+  has a full path.)
+- Pull, sync, `localmail init-db`, restart both services: "Exact commands".
+  Take a `pg_dump` first; the recovery is the first run on real data.
+- `localmail recover-dropped-messages --dry-run`, then without `--dry-run`.
+  **Acceptance on the DGX:** 4 found, 4 stored, exit 0; a second run stores 0;
+  no new row in `list-failed`; the message count grows by 4 (apart from new
+  mail). On the Mac the number is not known; the delivery notice of 2009 and the
+  message it hid must both be there afterwards.
+- **On the Mac too:** list the other addresses under each account in `/admin`
+  and run the Sent-folder check. **Acceptance:** 0 unmarked, `api_minor` 11.
+- Archive accounts have no server: import their sources again if you still have
+  them.
 
 ### 0b. **Tell kastellan** (yours)
 - It can raise its minimum `api_minor` to 9, pass `from_me` through, read the
@@ -161,11 +163,6 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   renumbering bug #481 fixed did not strike there.
 
 ### 4. **Other candidates**
-- **#503, the storage half (needs your decision):** keep both messages when
-  sender or subject differs? That changes the unique index and needs a rule
-  for which row a reply's `In-Reply-To` means. The DGX has 2 cases in 39,444
-  mails, the Mac at least 1; scanning the Mac the same way would give its
-  number. The mails dropped so far are still on the server.
 - **From #498, none filed:** excluding by folder *id* (`-folder_id:` is
   refused; `-folder:NAME` works); a chip or a form field for exclusions in
   the desktop GUI (typed into the box they work); a `localmail search` flag.
@@ -194,7 +191,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   `tests/_attachment_corpus.py` is 511 lines.
 
 ### 5. **Carried**
-- **Migrations:** the next free slot is `0042`. #318 and #320 take the next
+- **Migrations:** the next free slot is `0043`. #318 and #320 take the next
   free one.
 - **#414 watchdog:** waits for a stack dump (SIGUSR1 works on the DGX).
 - **#459:** harness-lock DSN residual (helpers, rebinding).
@@ -218,12 +215,18 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## Rulings made this session
 
+Yours (session 116): both mails are kept; data loss is not acceptable (#503).
+
 Mine (session 116; say if you want any changed):
-- **The warning compares sender and subject**, not the sender alone.
-- **It quotes neither**, only the IDs needed to find the mail.
-- **No counter besides the log line**; the hash in it lets you count mails
-  rather than folders.
-- **#504 was filed, not added to #505**: merging rows deletes data and needs
+- **In doubt two mails are different.** A copy that a mailing list returned with a
+  footer is a second message, and so is one a relay re-encoded.
+- **The `Date` header counts**: a notice that repeats word for word under one ID
+  is a new message each time.
+- **A new mail is compared with at most 20 stored ones of its ID**, so an ID
+  reused for ever costs no more each time. A copy of an older one is stored
+  again.
+- **#507 is based on `main`** and holds #505's commits; it is not stacked on it.
+- **#504 was filed, not fixed here**: merging rows deletes data and needs
   the decisions above.
 
 ## Rulings of earlier sessions
@@ -302,10 +305,13 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 In this list #477 is merged and deployed on both hosts.
 
-0000000000a. **Mail that shares its Message-Id with another is still dropped**
-          (#503), only no longer silently. A mailing list that rewrites the
-          subject may log the same line for an honest copy; none of the
-          39,444 DGX mails did.
+0000000000a. **`messages.message_id` is no longer unique per account** (#507).
+          Nothing in this repository relies on it. Whether kastellan or another
+          reader of the database does was not checked.
+0000000000a2. **More rows for mail that lists return changed** (#507). None on
+          the DGX; the Mac, which holds many list mails, was not measured.
+0000000000a3. **A dropped mail with the stored one's size and date is found
+          only when both are in one folder** (#507).
 0000000000b. **A mail stored in July 2026 can be stored a second time** when
           it is filed under a new label or imported again (#504).
 
@@ -515,7 +521,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5709 passed, 2 skipped (session 116, on #505, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5727 passed, 2 skipped (session 116, on #507, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
@@ -524,7 +530,7 @@ unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5709 passed, 2 skipped
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (182 files on #505)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (183 files on #507)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 passed, 0 errors (DGX, session 114); npm audit last run in session 109
@@ -532,5 +538,5 @@ cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -
 ```
 
 The latest migration is
-**`0041_accounts_other_addresses.sql`**; the next free slot is `0042_*.sql`.
-The DGX has it; the Mac has `0040`.
+**`0042_messages_same_id_kept_apart.sql`** (with #507); the next free slot is `0043_*.sql`.
+The DGX has `0041`; the Mac has `0040`.

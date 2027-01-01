@@ -56,6 +56,11 @@ class FakeIMAPClient:
         # The UIDNEXT SELECT reports, when not the folder's real one: a server
         # whose tail was expunged (higher) or whose answer is stale (lower).
         self.reported_uidnext: int | None = None
+        # UID -> how far off its RFC822.SIZE is; Gmail misreports a few.
+        self.size_error: dict[int, int] = {}
+        # Which UIDs were asked for with their body, and which without.
+        self.fetched_bodies: list[int] = []
+        self.fetched_without_body: set[int] = set()
 
     # --- test setup helpers (not part of the IMAP protocol) ------------------
 
@@ -188,6 +193,17 @@ class FakeIMAPClient:
                 continue
             raw, flags, internal_date = entry
             item = {b"FLAGS": flags, b"UID": int(uid), b"INTERNALDATE": internal_date}
+            if b"RFC822.SIZE" in data:
+                item[b"RFC822.SIZE"] = len(raw) + self.size_error.get(int(uid), 0)
+            if b"BODY.PEEK[HEADER.FIELDS (DATE)]" in data:
+                item[b"BODY[HEADER.FIELDS (DATE)]"] = b"".join(
+                    line for line in raw.splitlines(keepends=True)
+                    if line.lower().startswith(b"date:")) + b"\r\n"
+            if b"BODY.PEEK[]" not in data:
+                self.fetched_without_body.add(int(uid))
+                out[int(uid)] = item
+                continue
+            self.fetched_bodies.append(int(uid))
             if int(uid) not in self.suppress_body:
                 item[b"BODY[]"] = raw
             out[int(uid)] = item

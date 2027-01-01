@@ -63,8 +63,8 @@
         Create one first (see below).</td></tr>
       <tr><td>Idempotent</td><td>Re-running an import is safe. Already-imported
         messages are skipped via the same per-account de-duplication used by
-        live sync (by <code>Message-Id</code>, or a content hash when there is
-        none).</td></tr>
+        live sync: a message counts as already there when its
+        <code>Message-Id</code> and its content are the same.</td></tr>
       <tr><td>Received date</td><td>Taken from the source: the mbox
         <code>From&nbsp;</code> envelope line for mbox, or the file
         modification time for Maildir. Stored as the message's internal date so

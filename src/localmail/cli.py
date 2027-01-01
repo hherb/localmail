@@ -53,6 +53,7 @@ from .secrets_file import FileSecretStore
 from .secrets_migrate import plan_secret_migration
 from .secrets_store import refresh_username
 from .search import create_searcher
+from .dropped_recovery import RecoveryResult, recover_dropped_messages
 from .sync import backfill_internal_date, retry_failed_messages, sync_account
 from .upgrade_estimate import ESTIMATORS, EstimateResult
 from .version_report import log_version_diagnostic
@@ -834,6 +835,60 @@ def import_cmd(
         click.echo(f"error: {job.error_msg}", err=True)
     if job.status == "failed":
         ctx.exit(1)
+
+
+@main.command("recover-dropped-messages")
+@click.option("--account", "account_name", default=None,
+              help="Restrict to one account (default: all syncable DB accounts).")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would be stored; write nothing.")
+@click.option("--no-ssl", is_flag=True, default=False,
+              help="Disable TLS — for local-test IMAP servers only.")
+@click.pass_context
+def recover_dropped_messages_cmd(
+    ctx: click.Context, account_name: str | None, dry_run: bool, no_ssl: bool,
+) -> None:
+    """Store mail that was dropped for sharing its Message-Id with other mail.
+
+    Before migration 0042 localmail kept one mail per Message-Id and account.
+    This asks the server for the size and date of every mail synced so far and
+    fetches the ones that are not what is stored. Nothing is deleted, and
+    nothing changes on the server. Safe to re-run, and to run beside the
+    daemon. Imported mail has no server: import the source again instead.
+    """
+    cfg = load_config(ctx.obj["config_path"])
+    gmail_secrets = cfg.gmail_oauth.client_secrets_file if cfg.gmail_oauth else None
+    total = RecoveryResult()
+    with psycopg.connect(cfg.database.dsn, autocommit=False) as conn:
+        for row in _live_account_rows(conn, account_name):
+            account = account_config_from_row(row)
+            click.echo(f"--- checking {account.name} ---")
+            with open_connection(
+                account, ssl=not no_ssl, gmail_client_secrets=gmail_secrets,
+                timeout=cfg.daemon.imap_timeout_s,
+            ) as imap:
+                total += recover_dropped_messages(
+                    conn, imap, account_id=row.id,
+                    attachments_root=cfg.attachments.root,
+                    dry_run=dry_run, progress=click.echo,
+                )
+    verb = "would be stored" if dry_run else "stored"
+    click.echo(
+        f"done: {total.recovered} dropped message(s) {verb}; {total.checked} "
+        f"checked, {total.relinked} folder link(s) corrected"
+    )
+    problems = []
+    if total.failed:
+        problems.append(
+            f"{total.failed} could not be stored (see `localmail list-failed`)")
+    if total.no_body:
+        problems.append(f"{total.no_body} came without a body")
+    if total.skipped_mailboxes:
+        problems.append(
+            "skipped mailbox(es) " + ", ".join(total.skipped_mailboxes)
+            + ": run `localmail sync`, then this again")
+    if problems:
+        raise click.ClickException("; ".join(problems))
 
 
 @main.command("backfill-internal-date")

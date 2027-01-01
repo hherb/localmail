@@ -142,7 +142,7 @@ uv run localmail --version       # installed version; reads no config, no DB (#2
                                  #   will not import (#305). EVERY command logs
                                  #   that line at startup (#295, #304); `run`/`serve`
                                  #   do it themselves, the group callback does it for
-                                 #   the other 43 (cli.SELF_REPORTING_COMMANDS), and
+                                 #   the other 44 (cli.SELF_REPORTING_COMMANDS), and
                                  #   cli_entry when the CLI cannot import.
 uv run localmail init-db         # apply pending migrations
 uv run localmail list-accounts   # show config'd accounts and whether a secret is stored

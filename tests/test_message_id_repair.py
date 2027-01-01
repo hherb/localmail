@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
@@ -29,6 +30,8 @@ OTHER_ID = "<other@example.com>"
 MAIL = mail()
 OTHER = mail(message_id=OTHER_ID)
 BLOCKED_TIMEOUT_S = 10.0
+OLDER_DATE = datetime(2025, 1, 1, tzinfo=UTC)
+NEWER_DATE = datetime(2025, 2, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -126,6 +129,22 @@ def test_a_pair_becomes_the_older_row_with_every_label(db_conn, pair) -> None:
     assert _ids(db_conn) == {older: SHARED_ID}
     assert _labels(db_conn) == [
         (older, "All", 7, []), (older, "INBOX", 1, []), (older, "Work", 3, ["\\Seen"])]
+
+
+@pytest.mark.parametrize(
+    ("older_date", "newer_date", "kept"),
+    [(None, NEWER_DATE, NEWER_DATE), (OLDER_DATE, NEWER_DATE, OLDER_DATE)])
+def test_the_only_known_arrival_date_is_not_lost(
+    db_conn, pair, older_date, newer_date, kept,
+) -> None:
+    """`retry-failed` stores none, and no command refills an archive account's."""
+    for row, date in zip(pair, (older_date, newer_date), strict=True):
+        db_conn.execute("UPDATE messages SET internal_date = %s WHERE id = %s", (date, row))
+    db_conn.commit()
+
+    repair_message_ids(db_conn, dry_run=False)
+
+    assert db_conn.execute("SELECT internal_date FROM messages").fetchall() == [(kept,)]
 
 
 def test_the_older_row_stays_when_it_is_the_clean_one(
@@ -364,12 +383,29 @@ def test_the_command_names_what_it_merged(db_conn, cli_config, pair) -> None:
     assert set(_ids(db_conn)) == {older}
 
 
+def test_a_stopped_command_has_named_what_it_merged(
+    db_conn, cli_config, pair, account, tmp_path, monkeypatch,
+) -> None:
+    """The removed row is in no other output: the next run does not see it."""
+    older, newer = pair
+    _pad(db_conn, _store(db_conn, tmp_path, account, OTHER, uid=2), f" {OTHER_ID}")
+
+    def _stop(cur, **_):
+        raise psycopg.errors.UniqueViolation("x")
+
+    monkeypatch.setattr(message_id_repair, "_write_ids", _wrap_second(
+        message_id_repair._write_ids, _stop))
+    result = CliRunner().invoke(main, ["repair-message-ids"])
+    assert result.exit_code == 1
+    assert f"message {newer} merged into {older}" in result.output
+
+
 @pytest.mark.parametrize(
     "error", [psycopg.errors.DeadlockDetected, psycopg.errors.UniqueViolation])
 def test_the_command_asks_to_be_run_again_when_the_daemon_got_in_its_way(
     db_conn, cli_config, monkeypatch, error,
 ) -> None:
-    def _raise(conn, *, dry_run):
+    def _raise(conn, *, dry_run, on_merge):
         raise error("x")
 
     monkeypatch.setattr(message_id_repair, "repair_message_ids", _raise)

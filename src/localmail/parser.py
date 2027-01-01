@@ -297,7 +297,8 @@ def parse_message(raw: bytes) -> ParsedMessage:
     message_id = normalize_message_id(_header_text(msg, "Message-Id"))
 
     # The same rule, so a reply can be joined to the message it answers (#504).
-    in_reply_to = normalize_message_id(_header_text(msg, "In-Reply-To"))
+    in_reply_to = msg.get("In-Reply-To")
+    in_reply_to = normalize_message_id(str(in_reply_to) if in_reply_to else None)
 
     subject = msg.get("Subject")
     subject = str(subject) if subject is not None else None

@@ -702,6 +702,16 @@ and merges the pairs.
 - **`_merge` locks both rows `FOR UPDATE` before it reads the labels.** The
   daemon may be storing a label on the row to be deleted; the lock waits for it,
   and the cascade would otherwise delete a label nobody had read.
+- **One race is left, and costs a `retry-failed`.** Sync looks a mail up without
+  locking its row. If the merge deletes that row before sync stores the label,
+  the label's foreign key fails and the mail goes to `failed_messages`, bytes
+  included; `retry-failed` then finds the surviving row (without the flags). A
+  lock in sync would cost a query on every mail seen again, for a window of
+  milliseconds per merged pair.
+- **Each pair is printed as soon as it is committed**: a run that stops returns no
+  result, and the next one no longer sees the removed row.
+- **The older row takes the newer one's `internal_date` when it has none.** An
+  archive account has no server to fetch it from again.
 - **Each repaired row is its own transaction**, so the daemon waits for one row at
   most. If the daemon stores a clean copy between the lookup and the write, the
   unique index stops the run, and the next run merges the two.

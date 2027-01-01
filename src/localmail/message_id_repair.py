@@ -10,7 +10,8 @@ shows two rows to be one mail it merges them.
 
 **Only rows with identical bytes are merged.** A merge deletes a row, and
 losing mail is not acceptable (operator ruling on #503). Two rows under one id
-with different bytes both stay, as they would if they arrived today.
+with different bytes both stay, even where sync would fold them today because
+only their delivery headers differ (``message_identity``).
 
 The older row survives: clients have known its id for longest, and its chunks
 are there. ``/v1/changes`` reports insertions only, so it says nothing about a
@@ -24,6 +25,7 @@ does.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import psycopg
@@ -56,8 +58,8 @@ class IdRepair:
 
 
 def _merge(cur: psycopg.Cursor, *, keep: int, drop: int) -> bool:
-    """Give ``keep`` the labels of ``drop`` and delete ``drop``. False, and
-    nothing done, when either is gone."""
+    """Give ``keep`` the labels of ``drop``, and its arrival date if ``keep`` has
+    none, and delete ``drop``. False, and nothing done, when either is gone."""
     # Waits for a label the daemon is storing on either row (its foreign-key
     # check holds the row), so the DELETE below cannot cascade over it.
     cur.execute("SELECT id FROM messages WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
@@ -76,6 +78,11 @@ def _merge(cur: psycopg.Cursor, *, keep: int, drop: int) -> bool:
                SET uid = EXCLUDED.uid, flags = EXCLUDED.flags
              WHERE message_labels.uid < EXCLUDED.uid
             """, (keep, mailbox_id, uid, flags))
+    cur.execute(
+        """
+        UPDATE messages k SET internal_date = d.internal_date FROM messages d
+         WHERE k.id = %s AND d.id = %s AND k.internal_date IS NULL
+        """, (keep, drop))
     # No foreign key ties these to the chunks that go with the row.
     cur.execute("DELETE FROM failed_embeddings WHERE chunk_table = 'message_chunks'"
                 " AND chunk_id IN (SELECT id FROM message_chunks WHERE message_id = %s)",
@@ -92,13 +99,19 @@ def _write_ids(
                 (message_id, in_reply_to, row_id))
 
 
-def repair_message_ids(conn: psycopg.Connection, *, dry_run: bool) -> IdRepair:
+def repair_message_ids(
+    conn: psycopg.Connection, *, dry_run: bool,
+    on_merge: Callable[[int, int], None] | None = None,
+) -> IdRepair:
     """Repair every stored Message-Id and In-Reply-To, of all accounts.
 
     Commits after each repaired row, so an interrupted run keeps its work and
-    the next one finds only what is left. Raises ``UniqueViolation`` when the
-    daemon stores a copy between the lookup and the write; the next run merges
-    the two.
+    the next one finds only what is left. ``on_merge`` is called with each
+    (removed, kept) pair once it is committed, since a run that stops returns
+    nothing and the next one no longer sees the removed row.
+
+    Raises ``UniqueViolation`` when the daemon stores a copy between the lookup
+    and the write; the next run merges the two.
     """
     scanned = renamed = replies = last_id = 0
     merged: dict[int, int] = {}
@@ -118,7 +131,7 @@ def repair_message_ids(conn: psycopg.Connection, *, dry_run: bool) -> IdRepair:
                 in_reply_to = normalize_message_id(stored_reply)
                 if (message_id, in_reply_to) == (stored_id, stored_reply):
                     continue
-                keep = row_id
+                keep, drop = row_id, None
                 if message_id != stored_id:
                     key = (account_id, message_id, bytes(raw_sha256))
                     twin = repaired.get(key) or _existing_message_id(
@@ -141,6 +154,8 @@ def repair_message_ids(conn: psycopg.Connection, *, dry_run: bool) -> IdRepair:
                     _write_ids(cur, row_id=keep, message_id=message_id,
                                in_reply_to=in_reply_to)
                 conn.commit()
+                if drop is not None and on_merge is not None:
+                    on_merge(drop, keep)
         if not batch:
             return IdRepair(scanned=scanned, renamed=renamed, replies=replies,
                             merged=tuple(merged.items()))

@@ -903,20 +903,24 @@ def repair_message_ids_cmd(ctx: click.Context, dry_run: bool) -> None:
     label, in an import) and is stored twice. This repairs the ids, and merges
     two rows when they hold exactly the same mail: the older one gets the
     folders of both, the newer one is deleted. Database only. Safe to
-    interrupt and re-run, and to run beside the daemon.
+    interrupt and re-run, and to run beside the daemon; should `list-failed`
+    show a ForeignKeyViolation afterwards, `retry-failed` settles it.
     """
     from localmail import message_id_repair
+
+    def _name_pair(dropped: int, kept: int) -> None:
+        click.echo(f"message {dropped} {'would be ' if dry_run else ''}"
+                   f"merged into {kept}")
+
     with psycopg.connect(_dsn(ctx)) as conn:
         try:
-            result = message_id_repair.repair_message_ids(conn, dry_run=dry_run)
+            result = message_id_repair.repair_message_ids(
+                conn, dry_run=dry_run, on_merge=_name_pair)
         except DB_CONTENTION_ERRORS + (psycopg.errors.UniqueViolation,) as e:
             raise click.ClickException(
                 f"stopped, another writer was in the way ({type(e).__name__}: "
                 f"{e.diag.message_primary or e}); what was repaired is kept; "
                 "re-run repair-message-ids") from e
-    for dropped, kept in result.merged:
-        click.echo(f"message {dropped} {'would be ' if dry_run else ''}"
-                   f"merged into {kept}")
     click.echo(
         f"{'would repair' if dry_run else 'repaired'} {result.renamed} Message-Ids "
         f"and {result.replies} In-Reply-Tos on {result.scanned} messages; "

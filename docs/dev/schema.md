@@ -38,7 +38,8 @@ that count as the owner's for `from_me`. Dedup model:
 - **Messages — per-account, by `Message-Id`**: same Message-Id in INBOX + 3
   Gmail labels produces one `messages` row + four `message_labels` rows. The
   same Message-Id on a different account is a separate `messages` row
-  (provenance preserved).
+  (provenance preserved). Two *different* messages with one Message-Id share
+  a row too, and the second is only logged (#503, `docs/dev/sync.md`).
 - **Messages — fallback when no Message-Id**: dedup by SHA-256 of the raw
   RFC822 bytes (`messages.raw_sha256`, partial unique index when
   `message_id IS NULL`).

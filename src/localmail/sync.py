@@ -44,6 +44,7 @@ from .fetch_retry import (
     record_attempt,
 )
 from .imap_dates import aware_internal_date
+from .message_collision import collision_differences
 from .parser import ParsedMessage, parse_message
 from .uids import (
     UID_SEARCH_WINDOW,
@@ -293,6 +294,51 @@ def clear_mailbox_labels(conn: psycopg.Connection, mailbox_id: int) -> None:
 # --- per-message processing (shared by live sync and retry) ------------------
 
 
+def _report_message_id_collision(
+    conn: psycopg.Connection,
+    *,
+    message_db_id: int,
+    mailbox_id: int,
+    uid: int,
+    parsed: ParsedMessage,
+) -> None:
+    """Log a WARNING when ``parsed`` was taken for a copy of the stored row but
+    looks like another message (#503).
+
+    Only its label is kept, so this line is the one trace of it. It names the
+    folder and UID (the server's for a live account, our own for an archive
+    one) and quotes neither sender nor subject.
+    ``raw_sha256`` tells one mail seen in several folders from several mails.
+    """
+    with conn.cursor() as cur:
+        # No row for the usual re-sighting, whose bytes are the stored ones, nor
+        # for mail without a Message-Id, which is matched by its bytes.
+        cur.execute(
+            """
+            SELECT m.from_addr, m.subject, mb.name
+              FROM messages m, mailboxes mb
+             WHERE m.id = %s AND m.raw_sha256 <> %s AND mb.id = %s
+            """,
+            (message_db_id, parsed.raw_sha256, mailbox_id),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return
+    stored_sender, stored_subject, mailbox_name = row
+    differences = collision_differences(
+        stored_sender=stored_sender, stored_subject=stored_subject,
+        sender=parsed.from_addr, subject=parsed.subject,
+    )
+    if differences:
+        log.warning(
+            "UID %s in %r and stored message %s share a Message-Id but differ "
+            "in %s; the stored one is kept and this one is not stored "
+            "(Message-Id %r, sha256 %s)",
+            uid, mailbox_name, message_db_id, ", ".join(differences),
+            parsed.message_id, parsed.raw_sha256.hex(),
+        )
+
+
 def process_one_message(
     conn: psycopg.Connection,
     *,
@@ -324,6 +370,10 @@ def process_one_message(
         uid=uid,
         flags=flags,
     )
+    if not did_insert:
+        _report_message_id_collision(
+            conn, message_db_id=db_id, mailbox_id=mailbox_id, uid=uid, parsed=parsed,
+        )
     if did_insert and parsed.attachments:
         rows = write_attachments(conn, parsed, root=attachments_root)
         set_message_attachments(conn, message_db_id=db_id, rows=rows)

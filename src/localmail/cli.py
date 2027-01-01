@@ -891,6 +891,39 @@ def recover_dropped_messages_cmd(
         raise click.ClickException("; ".join(problems))
 
 
+@main.command("repair-message-ids")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would change without writing anything.")
+@click.pass_context
+def repair_message_ids_cmd(ctx: click.Context, dry_run: bool) -> None:
+    """Strip white space from stored Message-Ids and merge the copies it caused.
+
+    Versions of July 2026 and before could store an id with white space around
+    it. Such a message is not recognised when it is seen again (under a new
+    label, in an import) and is stored twice. This repairs the ids, and merges
+    two rows when they hold exactly the same mail: the older one gets the
+    folders of both, the newer one is deleted. Database only. Safe to
+    interrupt and re-run, and to run beside the daemon.
+    """
+    from localmail import message_id_repair
+    with psycopg.connect(_dsn(ctx)) as conn:
+        try:
+            result = message_id_repair.repair_message_ids(conn, dry_run=dry_run)
+        except DB_CONTENTION_ERRORS + (psycopg.errors.UniqueViolation,) as e:
+            raise click.ClickException(
+                f"stopped, another writer was in the way ({type(e).__name__}: "
+                f"{e.diag.message_primary or e}); what was repaired is kept; "
+                "re-run repair-message-ids") from e
+    for dropped, kept in result.merged:
+        click.echo(f"message {dropped} {'would be ' if dry_run else ''}"
+                   f"merged into {kept}")
+    click.echo(
+        f"{'would repair' if dry_run else 'repaired'} {result.renamed} Message-Ids "
+        f"and {result.replies} In-Reply-Tos on {result.scanned} messages; "
+        f"copies merged: {len(result.merged)}"
+    )
+
+
 @main.command("backfill-internal-date")
 @click.option("--account", "account_name", default=None,
               help="Restrict to one account (default: all syncable DB accounts).")

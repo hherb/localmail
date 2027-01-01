@@ -681,3 +681,32 @@ dropped before.
   not hold the stored one, is not found.
 - If storing fails, the wrong label goes anyway: left behind, it would make
   every `retry-failed` collide on `(mailbox_id, uid)`.
+
+### Stored ids with white space around them (#504)
+
+The parser of July 2026 kept the white space of a folded `Message-Id` header, so
+1,811 DGX rows held `' <a@b>'`. Today's parser strips it, the dedup compares
+text, and such a mail seen again got a second row. Two had, when an old mail was
+filed under a new Gmail label. `In-Reply-To` was not stripped until #504 either.
+
+**`localmail repair-message-ids`** (`message_id_repair.py`) rewrites the stored ids
+and merges the pairs.
+
+- **Only rows with equal `raw_sha256` are merged**, because a merge deletes a row
+  (operator rulings, 2027-01-01: merge identical copies; losing mail is not
+  acceptable). Two rows under one id with other bytes both stay.
+- **The older row survives**, with its chunks; the other row's chunks and its
+  `failed_embeddings` rows go. `/v1/changes` reports insertions only, so a client
+  that kept the removed id learns of it by a 404.
+- **Both rows in one folder**: the label keeps the higher UID, as sync would.
+- **`_merge` locks both rows `FOR UPDATE` before it reads the labels.** The
+  daemon may be storing a label on the row to be deleted; the lock waits for it,
+  and the cascade would otherwise delete a label nobody had read.
+- **Each repaired row is its own transaction**, so the daemon waits for one row at
+  most. If the daemon stores a clean copy between the lookup and the write, the
+  unique index stops the run, and the next run merges the two.
+- **The rule is `normalize_message_id`, in Python**: `btrim` and `str.strip` do not
+  strip the same characters.
+- **Run it before `recover-dropped-messages`.** That command looks a suspect up by
+  its clean id, so a padded row whose size Gmail misreports would be stored a
+  second time. (Running this afterwards merges them again.)

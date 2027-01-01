@@ -265,6 +265,21 @@ class TestNormalizeMessageId:
         assert normalize_message_id("  <a@b>  ") == "<a@b>"
 
 
+@pytest.mark.parametrize(
+    ("wire", "parsed"),
+    [
+        (b"In-Reply-To:\r\n <a@b>\r\n", "<a@b>"),
+        (b"In-Reply-To: <a@b> \t\r\n", "<a@b>"),
+        (b"In-Reply-To: <>\r\n", None),
+        (b"", None),
+    ],
+    ids=["folded before the value", "trailing space", "empty", "absent"],
+)
+def test_in_reply_to_is_read_as_the_message_id_it_names_is(wire, parsed):
+    """Else a reply cannot be joined to what it answers (#504)."""
+    assert parse_message(wire + b"Subject: x\r\n\r\nbody").in_reply_to == parsed
+
+
 def test_blank_message_id_header_parses_as_none():
     p = parse_message(_eml.degenerate_message_id("first"))
     assert p.message_id is None

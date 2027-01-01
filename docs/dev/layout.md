@@ -31,6 +31,8 @@ src/localmail/
   imap_dates.py     # pure: aware_internal_date — the one INTERNALDATE rule (#415)
   message_identity.py # pure: are two mails under one Message-Id the same
                     #   message? Sender, recipients, subject, date, body (#503)
+  message_id_repair.py # `repair-message-ids`: strips white space an older
+                    #   parser stored around ids, merges identical rows (#504)
   dropped_recovery.py # `recover-dropped-messages`: fetches what the dedup
                     #   before migration 0042 dropped (#503)
   date_header.py    # pure: parse_date_header — one Date: read for date_sent

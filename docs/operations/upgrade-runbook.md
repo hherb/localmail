@@ -181,6 +181,26 @@ df -h $(psql -tA -c "SHOW data_directory;")
 If the data directory has less than 3× the `messages_size` free,
 free up space or move the dump elsewhere before starting.
 
+## Restoring a dump
+
+In a container with Docker's default 64 MB `/dev/shm`, a plain `pg_restore`
+ends with two errors, `could not resize shared memory segment`: the two vector
+indexes (`message_chunks_embedding_v1_hnsw`,
+`attachment_chunks_embedding_v1_hnsw`) are missing afterwards. No data is, but
+every vector search reads the whole table. Build them without parallel workers,
+and with enough memory to hold the graph:
+
+```bash
+createdb localmail_restored
+PGOPTIONS="-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=2GB" \
+  pg_restore -d localmail_restored --no-owner localmail.dump
+psql -d localmail_restored -c '\di *hnsw'    # must list both
+```
+
+(Measured on a 127,000-chunk archive: 28 s for one index that way. With the
+default 64 MB `maintenance_work_mem` it was not done after a minute.) Starting
+the container with a larger `--shm-size` also avoids it.
+
 ## Calibration
 
 The defaults assume SSD + modern Postgres on a reasonably-equipped

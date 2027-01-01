@@ -1,25 +1,23 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2027-01-01 (session 116: two mails with one Message-Id are
-> both kept).** `main` is **`38adaf9`** (#502 merged). **PR #507**
-> (`fix/503-keep-both`) is open, with this handoff: code `4bd4e8a`, migration
-> **`0042`**. It contains **PR #505** (also open) and replaces its warning, so
-> merging #507 alone is enough.
+> **Status as of 2027-01-01 (session 117: #507 merged and deployed on the DGX;
+> stored Message-Ids can be repaired).** `main` is **`1c0ea72`** (#507 merged).
+> **PR #508** (`fix/504-repair-message-ids`) is open, with this handoff: code
+> `fc3eb0a` and the review rounds `455f081` and `1458fb6`, no migration.
 >
-> **The DGX runs `38adaf9`** (`api_minor` 11, migration `0041`), deployed
-> 2026-12-31 09:26 AEDT and checked this session. **The Mac was not checked**
-> (not reachable from the DGX); it was last reported on `2906c47`
-> (`api_minor` 10, migration 0040).
+> **The DGX runs `1c0ea72`** (`api_minor` 11, migration `0042`), deployed
+> 2027-01-01 11:47 AEDT, and `recover-dropped-messages` has run there. **The Mac
+> was not checked** (not reachable from the DGX); it was last reported on
+> `2906c47` (`api_minor` 10, migration 0040).
 >
-> **Open issues: 25** (#504 and #506 are new; #507 closes #503).
+> **Open issues: 24** (#503 closed by #507). Merging #508 closes #504.
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing), and there
 > `../localmail-extra-senders` (#502's, merged). On the DGX only
-> `~/src/localmail-wt/msgid-collision` (#505's) and
-> `~/src/localmail-wt/keep-both` (#507's); remove both once merged.
+> `~/src/localmail-wt/msgid-repair` (#508's; remove it once merged).
 
 ## Project context (1-minute version)
 
@@ -32,47 +30,53 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Tauri 2 + Svelte 5 GUI** under `gui/`.
 - **kastellan** consumes `/v1` over REST with an API key.
 
-## What we shipped this session (116)
+## What we shipped this session (117)
 
-### PR #507 (open): both of two different mails under one Message-Id are kept
+### PR #508 (open): `localmail repair-message-ids` (#504)
 
-- **Your ruling on #503: losing mail is not acceptable.** Two mails are one
-  message only when sender, recipients, subject, date and body are equal.
-- **Migration `0042`** puts the raw hash into the unique index (0.07 s for
-  40,000 rows). **Run it before restarting**: the new code on the old index
-  sends a second mail to `failed_messages`.
-- **`localmail recover-dropped-messages [--dry-run]`** fetches what was dropped
-  before. The dry run on the live DGX archive (read-only, 333 s, 93,316 folder
-  entries) finds **four mails**. Two differ from the stored one in the subject,
-  one only in date and body, one only in the date.
-- **Verification (DGX):** 5,727 passed, 2 skipped, plus one test added after;
-  mypy no issues in 183 files; 21 mutations, each caught. **The recovery has not
-  written to a real archive yet.** The GUI is untouched and was not run.
-- Two sessions worked on this branch's worktree at once this morning; mine had
-  uncommitted edits under the other's tests. Both suites named here ran apart.
+- `fc3eb0a`: rewrites stored Message-Ids that an older parser left with white
+  space around them, and merges two rows when they are byte for byte the same
+  mail (your ruling). The older row keeps all labels. `parse_message` now strips
+  `In-Reply-To` the same way.
+- **Review round, `455f081`:** each pair is printed as soon as it is committed;
+  the surviving row takes over the only known `internal_date`; the one race left
+  is documented (see the risks).
+- **Second review round, `1458fb6`:** no data loss or wrong merge found. A row that
+  is gone at the write is counted and the command exits 1; without migration 0042
+  it names `init-db`; the parser drops NULs before it strips an id; the docs say to
+  restart the daemon first. The runbook's index check did not work (`\\di`).
+- **Verified on a restored copy of the DGX archive:** 1,809 ids and 825
+  In-Reply-Tos repaired, 2 pairs merged, 12 s; no padded id left; 96,357 labels
+  before and after; a second run changes nothing (run on `fc3eb0a`). All 1,811
+  mails, seen again, are matched to their own row. **It has not run on a live
+  archive yet**; the dry run on the live DGX one (read-only, 1 s, repeated on
+  `1458fb6`) gives the same numbers.
+- **Tests (DGX):** 5,785 passed, 2 skipped; mypy no issues in 184 files;
+  23 mutations and 12 more in the second round, each caught. The GUI is untouched and was not run.
 
-### PR #505 (open, contained in #507)
+### #507 merged (`1c0ea72`) and deployed on the DGX
 
-- `a90b9d7`, `e976a5c`: a warning for each dropped mail. Superseded the same day.
+- Dump first (`~/localmail-backups/localmail-pre-0042-20270101T114431.dump`,
+  7.8 GB), then `0042`, restart, recovery. Counts below.
+- **`recover-dropped-messages`, first run on a real archive:** 4 mails stored, 12
+  folder links corrected, exit 0, nothing in `list-failed`, 5¾ minutes. Each of
+  the four pairs now has both mails in All Mail and Important.
+  A second run stored 0 and corrected 0. No WARNING or ERROR in either service's
+  log since the restart.
+- The dry run said 4 links, not 12: it does not count the stored mail's own link
+  when both mails are in one folder. Harmless; not changed.
+- **That dump does not restore completely by default.** Both vector indexes fail
+  on the container's 64 MB `/dev/shm`. Everything else restores. How to
+  avoid it is in `docs/operations/upgrade-runbook.md`, "Restoring a dump".
 
-### #506 filed: a supervised daemon's log is only 200 lines in memory
+## What we shipped in session 116
 
-- With `supervise_daemon = true` (the default) every daemon WARNING is lost
-  after 200 lines or a restart. The DGX is not affected (own unit).
-
-### #504 filed: stored Message-Ids with a leading space
-
-- 1,811 DGX rows, all stored in July 2026. Dedup does not match them, so a
-  mail seen again is stored twice; two such pairs exist (an old mail filed
-  under a new Gmail label). Not fixed.
-
-### The DGX deploy of #499, #501 and #502, checked
-
-- `/v1/version`: `38adaf9`, `api_minor` 11. `invoice -from_me:true` exits 2
-  and names `from_me:false`; the 20 hits of `-from:gmail` hold no gmail
-  sender; the Sent-folder check prints 0 unmarked of 3,380.
-- One ERROR in 23 hours: a `horst-gmail` poll pass, `socket error: EOF`
-  while Gmail was greeting. The loop retried; nothing to fix.
+- **#505** (`3431192`) and **#507** (`1c0ea72`, #503): two different mails under
+  one Message-Id are both kept (migration `0042`);
+  `recover-dropped-messages` fetches those dropped before.
+- **#506 filed**: with `supervise_daemon = true` (the default) a daemon WARNING is
+  lost after 200 lines or a restart. The DGX is not affected (own unit).
+- **#504 filed**, fixed by #508.
 
 ## What we shipped in sessions 114 and 115
 
@@ -89,26 +93,28 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What's next
 
-### 0. **Merge #507** (yours)
-- Check CI first. #505 then shows as merged too; if not, close it. On the DGX
-  remove both worktrees (`git worktree remove …`) and the local branches.
+### 0. **Merge #508** (yours), then repair the DGX
+- Check CI first. On the DGX: pull, sync, restart both services (code only), then
+  `localmail repair-message-ids --dry-run` and the same without `--dry-run`.
+- **Acceptance:** 1,809 + 825 repaired and 2 pairs merged (38704 into 23290, 38703
+  into 35623); a second run prints 0, 0 and 0; the first counting query in #504
+  gives 0; the number of `message_labels` rows does not change.
+- Then `git worktree remove ~/src/localmail-wt/msgid-repair`.
 
-### 0a. **Deploy, on each host: migrate, restart, recover**
-- On the Mac **first** `grep -E 'fastembed_cache_dir|runtime_dir'
+### 0a. **Deploy the Mac: migrate, restart, repair, recover**
+- **First** `grep -E 'fastembed_cache_dir|runtime_dir'
   ~/.config/localmail/config.toml`. If a value starts with `~`, follow
-  README's "Upgrading with a `~` in this setting" before restarting. (The DGX
-  has a full path.)
-- Pull, sync, `localmail init-db`, restart both services: "Exact commands".
-  Take a `pg_dump` first; the recovery is the first run on real data.
-- `localmail recover-dropped-messages --dry-run`, then without `--dry-run`.
-  **Acceptance on the DGX:** 4 found, 4 stored, exit 0; a second run stores 0;
-  no new row in `list-failed`; the message count grows by 4 (apart from new
-  mail). On the Mac the number is not known; the delivery notice of 2009 and the
-  message it hid must both be there afterwards.
-- **On the Mac too:** list the other addresses under each account in `/admin`
-  and run the Sent-folder check. **Acceptance:** 0 unmarked, `api_minor` 11.
+  README's "Upgrading with a `~` in this setting" before restarting.
+- Take a `pg_dump`. Pull, sync, `localmail init-db`, restart both agents: "Exact
+  commands".
+- `localmail repair-message-ids`, **then** `localmail recover-dropped-messages`, each
+  with `--dry-run` first. In the other order some mail may be stored twice until
+  the repair runs. Neither number is known for the Mac. The delivery notice of
+  2009 and the message it hid must both be there afterwards.
+- List the other addresses under each account in `/admin` and run the
+  Sent-folder check. **Acceptance:** 0 unmarked, `api_minor` 11.
 - Archive accounts have no server: import their sources again if you still have
-  them.
+  them (after the repair).
 
 ### 0b. **Tell kastellan** (yours)
 - It can raise its minimum `api_minor` to 9, pass `from_me` through, read the
@@ -118,17 +124,15 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   requiring the word. A query with `-has:`, `-from_me:`, `-after:` and so on
   is a 400 now.
 
-### 0c. **#504: repair the stored Message-Ids** (the best next code task)
-- A command with `--dry-run` that rewrites them to what
-  `normalize_message_id` returns, and merges the pairs that exist. Also strip
-  `In-Reply-To` in `parse_message`.
-- **Decide first:** what happens to the removed row's chunks and
-  `/v1/changes` entries, and when both rows of a pair are in one folder.
-- **Acceptance:** on a copy of the DGX archive the two counting queries in
-  #504 give 0 and no rows afterwards; both labels of a merged pair sit on the older row;
-  a second run changes nothing; a mail filed under a new label after the
-  repair adds no row.
-- Run the counting queries on the Mac too: its number is unknown.
+### 0c. **#368: the MCP search tool ignores arguments it does not know** (the best
+next code task; does not need the Mac)
+- The issue lists three ways. I would take the first (forbid extra arguments on
+  every tool, with a test that fails loudly when the SDK changes), after checking
+  whether the installed SDK offers a supported option by now.
+- **Acceptance:** a call with a misspelled or unknown argument is refused with an
+  error that names it, for every `/mcp` tool; all documented arguments still
+  work; `docs/dev/mcp.md` says so. Check first what kastellan sends, or say in
+  the PR that it was not checked.
 
 ### 1. **What is left on the Mac after the deploy**
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -215,21 +219,24 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## Rulings made this session
 
+Yours (session 117): identical copies are merged into the older row (#504).
+
+Mine (session 117; say if you want any changed):
+- **Identical means equal bytes.** Two padded rows that #503's rule would call one
+  message, but whose bytes differ, both stay. None exists on the DGX.
+- **The removed id is not announced**: `/v1/changes` reports insertions only, so a
+  client that kept it gets a 404. The command prints each merged pair.
+- **`In-Reply-To: <>` is stored as nothing**, like an empty Message-Id.
+
+## Rulings of earlier sessions
+
 Yours (session 116): both mails are kept; data loss is not acceptable (#503).
 
 Mine (session 116; say if you want any changed):
-- **In doubt two mails are different.** A copy that a mailing list returned with a
-  footer is a second message, and so is one a relay re-encoded.
-- **The `Date` header counts**: a notice that repeats word for word under one ID
-  is a new message each time.
-- **A new mail is compared with at most 20 stored ones of its ID**, so an ID
-  reused for ever costs no more each time. A copy of an older one is stored
-  again.
-- **#507 is based on `main`** and holds #505's commits; it is not stacked on it.
-- **#504 was filed, not fixed here**: merging rows deletes data and needs
-  the decisions above.
-
-## Rulings of earlier sessions
+- **In doubt two mails are different**, so a copy that a mailing list returned
+  with a footer is a second message. The `Date` header counts.
+- **A new mail is compared with at most 20 stored ones of its ID.** A copy of an
+  older one is stored again.
 
 Yours (session 114): #498 is honoured, not refused (option 2).
 
@@ -312,8 +319,14 @@ In this list #477 is merged and deployed on both hosts.
           the DGX; the Mac, which holds many list mails, was not measured.
 0000000000a3. **A dropped mail with the stored one's size and date is found
           only when both are in one folder** (#507).
-0000000000b. **A mail stored in July 2026 can be stored a second time** when
-          it is filed under a new label or imported again (#504).
+0000000000b. **One race in `repair-message-ids`**: sync about to label a row that is merged
+          away puts that mail into `failed_messages` (`ForeignKeyViolation`).
+          `retry-failed` settles it, without the flags. No mail is lost.
+0000000000b2. **Until `repair-message-ids` has run on a host**, a mail stored there
+          in July 2026 can be stored a second time (#504).
+0000000000c. **A client that remembers a merged row's id gets a 404** (#508). On the
+          DGX that is 38703 and 38704. Whether kastellan holds either was not
+          checked.
 
 000000000a. **#499 changes the answer to existing queries.** `-has:…` and
           the like become errors, and `-from:…` now excludes. Whether
@@ -521,7 +534,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5727 passed, 2 skipped (session 116, on #507, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,785 passed, 2 skipped (session 117, on #508, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
@@ -530,7 +543,7 @@ unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5727 passed, 2 skipped
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (183 files on #507)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (184 files on #508)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 passed, 0 errors (DGX, session 114); npm audit last run in session 109
@@ -538,5 +551,5 @@ cd gui/src-tauri && cargo test --locked && cargo clippy --locked --all-targets -
 ```
 
 The latest migration is
-**`0042_messages_same_id_kept_apart.sql`** (with #507); the next free slot is `0043_*.sql`.
-The DGX has `0041`; the Mac has `0040`.
+**`0042_messages_same_id_kept_apart.sql`**; the next free slot is `0043_*.sql`.
+The DGX has it; the Mac has `0040`.

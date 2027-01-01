@@ -853,8 +853,9 @@ def recover_dropped_messages_cmd(
     Before migration 0042 localmail kept one mail per Message-Id and account.
     This asks the server for the size and date of every mail synced so far and
     fetches the ones that are not what is stored. Nothing is deleted, and
-    nothing changes on the server. Safe to re-run, and to run beside the
-    daemon. Imported mail has no server: import the source again instead.
+    nothing changes on the server. Run `repair-message-ids` first. Safe to
+    re-run, and to run beside the daemon. Imported mail has no server: import
+    the source again instead.
     """
     cfg = load_config(ctx.obj["config_path"])
     gmail_secrets = cfg.gmail_oauth.client_secrets_file if cfg.gmail_oauth else None
@@ -889,6 +890,55 @@ def recover_dropped_messages_cmd(
             + ": run `localmail sync`, then this again")
     if problems:
         raise click.ClickException("; ".join(problems))
+
+
+@main.command("repair-message-ids")
+@click.option("--dry-run", is_flag=True, default=False,
+              help="Report what would change without writing anything.")
+@click.pass_context
+def repair_message_ids_cmd(ctx: click.Context, dry_run: bool) -> None:
+    """Strip white space from stored Message-Ids and merge the copies it caused.
+
+    Versions of July 2026 and before could store an id with white space around
+    it. Such a message is not recognised when it is seen again (under a new
+    label, in an import) and is stored twice. This repairs the ids, and merges
+    two rows when they hold exactly the same mail: the older one gets the
+    folders of both, the newer one is deleted. In-Reply-To is repaired the
+    same way; every version before this command stored it unstripped.
+
+    Restart the daemon on the new version first, and run this before
+    `recover-dropped-messages`. Database only. Safe to interrupt and re-run,
+    and to run beside the daemon; should `list-failed` show a
+    ForeignKeyViolation afterwards, `retry-failed` settles it.
+    """
+    from localmail import message_id_repair
+
+    def _name_pair(dropped: int, kept: int) -> None:
+        click.echo(f"message {dropped} {'would be ' if dry_run else ''}"
+                   f"merged into {kept}")
+
+    with psycopg.connect(_dsn(ctx)) as conn:
+        try:
+            result = message_id_repair.repair_message_ids(
+                conn, dry_run=dry_run, on_merge=_name_pair)
+        except DB_CONTENTION_ERRORS + (psycopg.errors.UniqueViolation,) as e:
+            if e.diag.constraint_name == "messages_acct_msgid_uniq":
+                raise click.ClickException(
+                    "stopped: migration 0042 is not applied; run `localmail "
+                    "init-db`, then this again (what was repaired is kept)") from e
+            raise click.ClickException(
+                f"stopped, another writer was in the way ({type(e).__name__}: "
+                f"{e.diag.message_primary or e}); what was repaired is kept; "
+                "re-run repair-message-ids") from e
+    click.echo(
+        f"{'would repair' if dry_run else 'repaired'} {result.renamed} Message-Ids "
+        f"and {result.replies} In-Reply-Tos on {result.scanned} messages; "
+        f"copies {'to be ' if dry_run else ''}merged: {len(result.merged)}"
+    )
+    if result.skipped:
+        raise click.ClickException(
+            f"{result.skipped} messages were removed by something else during the "
+            "run, or their copy was; re-run repair-message-ids")
 
 
 @main.command("backfill-internal-date")

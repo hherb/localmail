@@ -142,7 +142,7 @@ uv run localmail --version       # installed version; reads no config, no DB (#2
                                  #   will not import (#305). EVERY command logs
                                  #   that line at startup (#295, #304); `run`/`serve`
                                  #   do it themselves, the group callback does it for
-                                 #   the other 43 (cli.SELF_REPORTING_COMMANDS), and
+                                 #   the other 44 (cli.SELF_REPORTING_COMMANDS), and
                                  #   cli_entry when the CLI cannot import.
 uv run localmail init-db         # apply pending migrations
 uv run localmail list-accounts   # show config'd accounts and whether a secret is stored
@@ -159,6 +159,7 @@ uv run localmail retry-failed [--account N]    # re-attempt every failed message
 uv run localmail extract-backfill              # one-shot extraction backfill for all blobs
 uv run localmail lang-backfill [--retry-declined] [--relabel [--yes]]  # one-shot body_lang detection
 uv run localmail backfill-internal-date [--account N] [--refetch]  # IMAP INTERNALDATE: NULL rows, or all (#415 repair)
+uv run localmail repair-message-ids [--dry-run]  # strip white space around stored Message-Ids, merge identical copies (#504)
 uv run localmail recover-dropped-messages [--account N] [--dry-run]  # fetch mail dropped for sharing a Message-Id (#503)
 uv run localmail backfill-embedded-attachments [--dry-run]  # mark images shown in the HTML body on old rows (#365)
 uv run localmail backfill-nested-attachments [--dry-run]  # store images nested beside the HTML body on old rows (#484)

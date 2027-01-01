@@ -681,3 +681,53 @@ dropped before.
   not hold the stored one, is not found.
 - If storing fails, the wrong label goes anyway: left behind, it would make
   every `retry-failed` collide on `(mailbox_id, uid)`.
+
+### Stored ids with white space around them (#504)
+
+The parser of July 2026 kept the white space of a folded `Message-Id` header, so
+1,811 DGX rows held `' <a@b>'`. (CPython 3.12 hands the parser the space a folded
+value starts with, 3.13 does not; both keep trailing white space.) Today's parser
+strips it, the dedup compares text, and such a mail seen again got a second row.
+Two had, when an old mail was filed under a new Gmail label. `In-Reply-To` was not
+stripped until #504 either. NULs go before the strip: one in front of an id would
+otherwise shield the white space behind it.
+
+**`localmail repair-message-ids`** (`message_id_repair.py`) rewrites the stored ids
+and merges the pairs.
+
+- **Only rows with equal `raw_sha256` are merged**, because a merge deletes a row
+  (operator rulings, 2027-01-01: merge identical copies; losing mail is not
+  acceptable). Two rows under one id with other bytes both stay.
+- **The older row survives**, with its chunks; the other row's chunks and its
+  `failed_embeddings` rows go. `/v1/changes` reports insertions only, so a client
+  that kept the removed id learns of it by a 404. If the removed row was the
+  newest in the archive, acking it is a 400 until the next mail is stored.
+- **What the parser derived is the older row's** (attachment entries, for one). A
+  host that has not run `backfill-nested-attachments` may not see a nested image
+  only the newer row listed until it does; the bytes are the same.
+- **Both rows in one folder**: the label keeps the higher UID, as sync would.
+- **`_merge` locks both rows `FOR UPDATE` before it reads the labels.** The
+  daemon may be storing a label on the row to be deleted; the lock waits for it,
+  and the cascade would otherwise delete a label nobody had read.
+- **One race is left, and costs a `retry-failed`.** Sync looks a mail up without
+  locking its row. If the merge deletes that row before sync stores the label,
+  the label's foreign key fails and the mail goes to `failed_messages`, bytes
+  included; `retry-failed` then finds the surviving row (without the flags). A
+  lock in sync would cost a query on every mail seen again, for a window of
+  milliseconds per merged pair.
+- **Each pair is printed as soon as it is committed**: a run that stops returns no
+  result, and the next one no longer sees the removed row.
+- **The older row takes the newer one's `internal_date` when it has none.** An
+  archive account has no server to fetch it from again.
+- **Each repaired row is its own transaction**, so the daemon waits for one row at
+  most. If the daemon stores a clean copy between the lookup and the write, the
+  unique index stops the run, and the next run merges the two.
+- **A row, or its copy, that is gone at the write is left alone**, counted in
+  `skipped`, and the command exits 1. Without migration 0042 the old unique index
+  stops every run at the same pair, so the command then names `init-db`.
+- **The rule is `normalize_message_id`, in Python**: `btrim` and `str.strip` do not
+  strip the same characters.
+- **Run it before `recover-dropped-messages`.** That command looks a suspect up by
+  its clean id, so a padded row that becomes a suspect (Gmail misreports its
+  size, for example) would be stored a second time. (Running this afterwards
+  merges them again.)

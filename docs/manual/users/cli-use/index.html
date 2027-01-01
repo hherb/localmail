@@ -336,7 +336,9 @@ localmail retry-failed-fetches --forget     # accept the loss, drop the records<
         <td>Needed once after upgrading: older versions could store a message
           a second time when you filed it under another label. This joins
           identical copies into one message that has the labels of both, and
-          prevents new ones. Safe to re-run.</td>
+          prevents new ones. Restart the daemon on the new version first, and
+          run this before <code>recover-dropped-messages</code>. Safe to
+          re-run.</td>
       </tr>
       <tr>
         <td><code>localmail recover-dropped-messages [--account NAME]
@@ -344,7 +346,8 @@ localmail retry-failed-fetches --forget     # accept the loss, drop the records<
         <td>Needed once after upgrading: older versions kept only one of two
           different messages that carried the same Message-Id. This fetches
           the missing ones from your mail server and stores them. Restart the
-          daemon on the new version first. Safe to re-run.</td>
+          daemon on the new version and run <code>repair-message-ids</code>
+          first. Safe to re-run.</td>
       </tr>
       <tr>
         <td><code>localmail backfill-embedded-attachments

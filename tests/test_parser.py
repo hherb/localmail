@@ -271,13 +271,21 @@ class TestNormalizeMessageId:
         (b"In-Reply-To:\r\n <a@b>\r\n", "<a@b>"),
         (b"In-Reply-To: <a@b> \t\r\n", "<a@b>"),
         (b"In-Reply-To: <>\r\n", None),
+        (b"In-Reply-To: \x00 <a@b>\r\n", "<a@b>"),
         (b"", None),
     ],
-    ids=["folded before the value", "trailing space", "empty", "absent"],
+    ids=["folded before the value", "trailing space", "empty", "behind a NUL", "absent"],
 )
 def test_in_reply_to_is_read_as_the_message_id_it_names_is(wire, parsed):
     """Else a reply cannot be joined to what it answers (#504)."""
     assert parse_message(wire + b"Subject: x\r\n\r\nbody").in_reply_to == parsed
+
+
+def test_a_message_id_behind_a_nul_is_stored_without_the_space_between():
+    """NULs are dropped on storing. Dropped last, they left ` <a@b>`, which
+    `repair-message-ids` would strip and the next copy would not match (#504)."""
+    raw = b"Message-Id: \x00 <a@b>\r\nSubject: x\r\n\r\nbody"
+    assert parse_message(raw).message_id == "<a@b>"
 
 
 def test_blank_message_id_header_parses_as_none():

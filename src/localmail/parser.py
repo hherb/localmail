@@ -243,9 +243,10 @@ def normalize_message_id(value: str | None) -> str | None:
     non-unique, so two distinct messages carrying it would collapse onto one row
     and the second message's body and attachments would be discarded.
 
-    Surrounding whitespace is stripped so `<a@b>` and ` <a@b> ` are one message;
-    `email.policy.default` already unfolds and strips well-formed headers, so
-    this only bites on the degenerate ones.
+    Surrounding whitespace is stripped so `<a@b>` and ` <a@b> ` are one message.
+    Ordinary mail needs it: `email.policy.default` keeps trailing whitespace,
+    and on CPython 3.12 also the space a folded value starts with (3.13 drops
+    it). `In-Reply-To` goes through here too, so the two can be joined (#504).
     """
     if value is None:
         return None
@@ -294,11 +295,13 @@ def parse_message(raw: bytes) -> ParsedMessage:
     html_part = _html_part(msg)
     text, html = _bodies(msg, html_part)
 
-    message_id = normalize_message_id(_header_text(msg, "Message-Id"))
+    # NULs first: one in front of the id would hide white space behind it.
+    message_id = normalize_message_id(strip_nuls(_header_text(msg, "Message-Id")))
 
     # The same rule, so a reply can be joined to the message it answers (#504).
     in_reply_to = msg.get("In-Reply-To")
-    in_reply_to = normalize_message_id(str(in_reply_to) if in_reply_to else None)
+    in_reply_to = normalize_message_id(
+        strip_nuls(str(in_reply_to)) if in_reply_to else None)
 
     subject = msg.get("Subject")
     subject = str(subject) if subject is not None else None
@@ -328,9 +331,9 @@ def parse_message(raw: bytes) -> ParsedMessage:
     attachments = attachments + _nested_attachments(msg, html_part)
 
     return ParsedMessage(
-        message_id=strip_nuls(message_id),
+        message_id=message_id,
         raw_sha256=hashlib.sha256(raw).digest(),
-        in_reply_to=strip_nuls(in_reply_to),
+        in_reply_to=in_reply_to,
         refs=strip_nuls_all(_refs_list(msg)),
         subject=subject_clean,
         from_addr=strip_nuls(from_addr),

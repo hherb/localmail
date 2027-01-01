@@ -191,9 +191,10 @@ every vector search reads the whole table. Build them without parallel workers,
 and with enough memory to hold the graph:
 
 ```bash
-export PGOPTIONS="-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=2GB"
-pg_restore -d localmail_restored --no-owner localmail.dump
-psql -d localmail_restored -c '\\di *hnsw'    # must list both
+createdb localmail_restored
+PGOPTIONS="-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=2GB" \
+  pg_restore -d localmail_restored --no-owner localmail.dump
+psql -d localmail_restored -c '\di *hnsw'    # must list both
 ```
 
 (Measured on a 127,000-chunk archive: 28 s for one index that way. With the

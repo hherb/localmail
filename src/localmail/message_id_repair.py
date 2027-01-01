@@ -49,12 +49,15 @@ WHERE id > %s ORDER BY id LIMIT %s
 class IdRepair:
     #: Messages read, without those a merge removed before their turn.
     scanned: int
-    #: Message-Ids rewritten on a row that stays. Not those of merged pairs.
+    #: Message-Ids rewritten without a merge. A row that a later copy is then
+    #: merged into counts here as well.
     renamed: int
-    #: In-Reply-To values rewritten, likewise.
+    #: In-Reply-To values rewritten on rows that stay, merged or not.
     replies: int
     #: (removed row, the row that now stands for it).
     merged: tuple[tuple[int, int], ...]
+    #: Rows left alone because they, or their copy, were gone at the write.
+    skipped: int = 0
 
 
 def _merge(cur: psycopg.Cursor, *, keep: int, drop: int) -> bool:
@@ -94,9 +97,11 @@ def _merge(cur: psycopg.Cursor, *, keep: int, drop: int) -> bool:
 def _write_ids(
     cur: psycopg.Cursor, *, row_id: int, message_id: str | None,
     in_reply_to: str | None,
-) -> None:
+) -> bool:
+    """False when the row is gone."""
     cur.execute("UPDATE messages SET message_id = %s, in_reply_to = %s WHERE id = %s",
                 (message_id, in_reply_to, row_id))
+    return cur.rowcount == 1
 
 
 def repair_message_ids(
@@ -113,7 +118,7 @@ def repair_message_ids(
     Raises ``UniqueViolation`` when the daemon stores a copy between the lookup
     and the write; the next run merges the two.
     """
-    scanned = renamed = replies = last_id = 0
+    scanned = renamed = replies = skipped = last_id = 0
     merged: dict[int, int] = {}
     #: Who holds a repaired key. A dry run writes none, so without this it
     #: would not see that two padded rows are one mail.
@@ -124,7 +129,7 @@ def repair_message_ids(
             batch = cur.fetchall()
             conn.commit()
             for row_id, account_id, stored_id, stored_reply, raw_sha256 in batch:
-                if row_id in merged:  # read before it was merged away
+                if row_id in merged:  # read before the merge, or in a dry run
                     continue
                 scanned += 1
                 message_id = normalize_message_id(stored_id)
@@ -132,31 +137,33 @@ def repair_message_ids(
                 if (message_id, in_reply_to) == (stored_id, stored_reply):
                     continue
                 keep, drop = row_id, None
+                key = (account_id, message_id, bytes(raw_sha256))
                 if message_id != stored_id:
-                    key = (account_id, message_id, bytes(raw_sha256))
                     twin = repaired.get(key) or _existing_message_id(
                         cur, account_id=account_id, message_id=message_id,
                         raw_sha256=raw_sha256)
                     if twin is not None:
                         keep, drop = sorted((row_id, twin))
-                        if not dry_run and not _merge(cur, keep=keep, drop=drop):
-                            conn.commit()
-                            log.warning("messages %d and %d: one is gone; left alone",
-                                        keep, drop)
-                            continue
-                        merged[drop] = keep
-                    else:
-                        renamed += 1
-                    repaired[key] = keep
                 # Same bytes, same In-Reply-To: right for either row of a pair.
-                replies += in_reply_to != stored_reply and keep == row_id
-                if not dry_run:
-                    _write_ids(cur, row_id=keep, message_id=message_id,
-                               in_reply_to=in_reply_to)
+                if not dry_run and not (
+                    (drop is None or _merge(cur, keep=keep, drop=drop))
+                    and _write_ids(cur, row_id=keep, message_id=message_id,
+                                   in_reply_to=in_reply_to)
+                ):
+                    conn.rollback()
+                    skipped += 1
+                    log.warning("message %d, or its copy, is gone; left alone", row_id)
+                    continue
                 conn.commit()
-                if drop is not None and on_merge is not None:
-                    on_merge(drop, keep)
+                replies += in_reply_to != stored_reply and keep == row_id
+                if message_id != stored_id:
+                    repaired[key] = keep
+                    renamed += drop is None
+                if drop is not None:
+                    merged[drop] = keep
+                    if on_merge is not None:
+                        on_merge(drop, keep)
         if not batch:
             return IdRepair(scanned=scanned, renamed=renamed, replies=replies,
-                            merged=tuple(merged.items()))
+                            merged=tuple(merged.items()), skipped=skipped)
         last_id = batch[-1][0]

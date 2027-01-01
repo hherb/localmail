@@ -180,11 +180,13 @@ def test_two_copies_in_one_folder_keep_the_later_uid(
     assert _labels(db_conn) == [(older, "INBOX", *expected)]
 
 
+@pytest.mark.parametrize("batch_rows", [1, 5000])
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_rows_padded_differently_are_one_mail_too(
-    db_conn, account, tmp_path, dry_run,
+    db_conn, account, tmp_path, monkeypatch, dry_run, batch_rows,
 ) -> None:
     """Neither has the clean id, so only the repair of the first makes them a pair."""
+    monkeypatch.setattr(message_id_repair, "BATCH_ROWS", batch_rows)
     older = _store(db_conn, tmp_path, account)
     _pad(db_conn, older)
     newer = _store(db_conn, tmp_path, account, folder="Work")
@@ -192,6 +194,44 @@ def test_rows_padded_differently_are_one_mail_too(
 
     assert repair_message_ids(db_conn, dry_run=dry_run) == IdRepair(
         scanned=2, renamed=1, replies=0, merged=((newer, older),))
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("clean", [0, 2], ids=["oldest clean", "newest clean"])
+def test_three_copies_become_the_oldest(
+    db_conn, account, tmp_path, clean, dry_run,
+) -> None:
+    rows = []
+    for uid, folder in enumerate(("INBOX", "Work", "Late"), start=1):
+        rows.append(_store(db_conn, tmp_path, account, folder=folder, uid=uid))
+        _pad(db_conn, rows[-1], " " * uid + SHARED_ID)
+    _pad(db_conn, rows[clean], SHARED_ID)
+    oldest, *others = rows
+
+    result = repair_message_ids(db_conn, dry_run=dry_run)
+
+    assert (result.renamed, dict(result.merged)) == (0, dict.fromkeys(others, oldest))
+    if not dry_run:
+        assert _ids(db_conn) == {oldest: SHARED_ID}
+        assert _labels(db_conn) == [
+            (oldest, "INBOX", 1, []), (oldest, "Late", 3, []), (oldest, "Work", 2, [])]
+
+
+def test_a_blank_id_is_merged_with_the_copy_that_has_none(
+    db_conn, account, tmp_path,
+) -> None:
+    """Both would be NULL with the same bytes, which the index refuses: a run
+    that did not look would stop at this row every time."""
+    raw = mail(message_id=None)
+    older = _store(db_conn, tmp_path, account, raw)
+    _pad(db_conn, older, " <> ")
+    newer = _store(db_conn, tmp_path, account, raw, folder="Work", uid=2)
+    other = _store(db_conn, tmp_path, account, mail(message_id=None, subject="Other"), uid=3)
+
+    assert repair_message_ids(db_conn, dry_run=False).merged == ((newer, older),)
+    assert _ids(db_conn) == {older: None, other: None}
+    assert _labels(db_conn) == [
+        (older, "INBOX", 1, []), (older, "Work", 2, []), (other, "INBOX", 3, [])]
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -256,15 +296,19 @@ def test_the_removed_row_takes_its_search_rows_along_and_no_others(
             "WITH c AS (INSERT INTO message_chunks (message_id, kind, chunk_idx, text,"
             " token_count) VALUES (%s, 'body', 0, 't', 1) RETURNING id)"
             " INSERT INTO failed_embeddings (chunk_table, chunk_id, error_class,"
-            " error_message) SELECT 'message_chunks', id, 'E', 'e' FROM c", (row,))
+            " error_message) SELECT t, id, 'E', 'e' FROM c,"
+            " unnest(ARRAY['message_chunks', 'attachment_chunks']) t", (row,))
+    chunks = dict(db_conn.execute("SELECT message_id, id FROM message_chunks").fetchall())
     db_conn.commit()
 
     repair_message_ids(db_conn, dry_run=False)
 
-    left = db_conn.execute("SELECT id, message_id FROM message_chunks").fetchall()
-    assert [message for _, message in left] == [pair[0]]
-    assert db_conn.execute("SELECT chunk_id FROM failed_embeddings").fetchall() == [
-        (left[0][0],)]
+    older, newer = (chunks[row] for row in pair)
+    assert db_conn.execute("SELECT id FROM message_chunks").fetchall() == [(older,)]
+    # The chunks of an attachment are numbered on their own.
+    assert set(db_conn.execute("SELECT chunk_table, chunk_id FROM failed_embeddings")) == {
+        ("message_chunks", older), ("attachment_chunks", older),
+        ("attachment_chunks", newer)}
 
 
 def test_a_second_run_changes_nothing(db_conn, pair) -> None:
@@ -292,7 +336,8 @@ def test_a_dry_run_reports_the_same_and_writes_nothing(
 def test_the_counts_do_not_depend_on_where_a_batch_ends(
     db_conn, pair, monkeypatch, dry_run,
 ) -> None:
-    """A removed row in a later batch is never read; in this one it was."""
+    """A real run never reads a removed row in a later batch. In this one, and
+    in a dry run, it does."""
     monkeypatch.setattr(message_id_repair, "BATCH_ROWS", 1)
     assert repair_message_ids(db_conn, dry_run=dry_run).scanned == 1
 
@@ -338,6 +383,39 @@ def test_a_row_that_vanished_since_the_lookup_deletes_nothing(db_conn, pair) -> 
     assert set(_ids(db_conn)) == {older, newer}
 
 
+def test_a_pair_that_changed_under_the_run_is_counted_and_left_alone(
+    db_conn, pair, monkeypatch, caplog,
+) -> None:
+    before = _ids(db_conn), _labels(db_conn)
+    monkeypatch.setattr(message_id_repair, "_merge", lambda cur, **_: False)
+    named: list[tuple[int, int]] = []
+
+    result = repair_message_ids(
+        db_conn, dry_run=False, on_merge=lambda *merged: named.append(merged))
+
+    assert (result.skipped, result.renamed, result.merged, named) == (1, 0, (), [])
+    assert (_ids(db_conn), _labels(db_conn)) == before
+    assert str(pair[0]) in caplog.text
+
+
+def test_a_row_deleted_before_its_turn_is_not_counted_as_repaired(
+    db_conn, account, tmp_path, monkeypatch,
+) -> None:
+    first = _store(db_conn, tmp_path, account)
+    second = _store(db_conn, tmp_path, account, OTHER, uid=2)
+    _pad(db_conn, first)
+    _pad(db_conn, second, f" {OTHER_ID}")
+    write = message_id_repair._write_ids
+
+    def _write_and_delete_the_other(cur, **kwargs):
+        cur.execute("DELETE FROM messages WHERE id = %s", (second,))
+        return write(cur, **kwargs)
+
+    monkeypatch.setattr(message_id_repair, "_write_ids", _write_and_delete_the_other)
+    result = repair_message_ids(db_conn, dry_run=False)
+    assert (result.renamed, result.skipped) == (1, 1)
+
+
 def test_a_label_the_daemon_is_storing_on_the_removed_row_survives(
     db_conn, db_dsn, pair, account,
 ) -> None:
@@ -381,6 +459,69 @@ def test_the_command_names_what_it_merged(db_conn, cli_config, pair) -> None:
     assert real.exit_code == 0, real.output
     assert f"message {newer} merged into {older}" in real.output
     assert set(_ids(db_conn)) == {older}
+
+
+def test_the_command_reports_every_count(db_conn, cli_config, pair, account, tmp_path) -> None:
+    clean = _store(db_conn, tmp_path, account, mail(message_id="<clean@x>"), uid=2)
+    for n in range(2):
+        _pad(db_conn, _store(db_conn, tmp_path, account, mail(message_id=f"<{n}@x>"),
+                             uid=n + 3), f" <{n}@x>")
+    db_conn.execute("UPDATE messages SET in_reply_to = ' <root@x>' WHERE id <> %s", (clean,))
+    db_conn.commit()
+
+    counts = "2 Message-Ids and 3 In-Reply-Tos on 4 messages; copies"
+    dry = CliRunner().invoke(main, ["repair-message-ids", "--dry-run"])
+    assert f"would repair {counts} to be merged: 1\n" in dry.output
+    real = CliRunner().invoke(main, ["repair-message-ids"])
+    assert f"repaired {counts} merged: 1\n" in real.output
+
+
+def test_a_merge_that_fails_halfway_changes_and_names_nothing(
+    db_conn, cli_config, pair, monkeypatch,
+) -> None:
+    """The labels are off the newer row by then; a commit in between, or a
+    connection that commits each statement, would lose its folders."""
+    before = _ids(db_conn), _labels(db_conn)
+    db_conn.commit()
+
+    def _stop(cur, **_):
+        raise psycopg.errors.UniqueViolation("x")
+
+    monkeypatch.setattr(message_id_repair, "_write_ids", _stop)
+    result = CliRunner().invoke(main, ["repair-message-ids"])
+
+    assert result.exit_code == 1
+    assert "merged into" not in result.output
+    assert (_ids(db_conn), _labels(db_conn)) == before
+
+
+def test_the_command_fails_when_it_left_something_alone(
+    db_conn, cli_config, pair, monkeypatch,
+) -> None:
+    monkeypatch.setattr(message_id_repair, "_merge", lambda cur, **_: False)
+    result = CliRunner().invoke(main, ["repair-message-ids"])
+    assert result.exit_code == 1
+    assert "copies merged: 0" in result.output
+    assert "re-run repair-message-ids" in result.output
+
+
+def test_without_migration_0042_the_command_says_to_apply_it(
+    db_conn, cli_config, account, tmp_path,
+) -> None:
+    """The index 0042 drops allows one row per id, so a re-run never helps."""
+    _pad(db_conn, _store(db_conn, tmp_path, account))
+    _store(db_conn, tmp_path, account, mail(subject="Other", date=LATER), uid=2)
+    db_conn.execute("CREATE UNIQUE INDEX messages_acct_msgid_uniq"
+                    " ON messages (account_id, message_id) WHERE message_id IS NOT NULL")
+    db_conn.commit()
+    try:
+        result = CliRunner().invoke(main, ["repair-message-ids"])
+    finally:
+        db_conn.execute("DROP INDEX messages_acct_msgid_uniq")
+        db_conn.commit()
+    assert result.exit_code == 1
+    assert "localmail init-db" in result.output
+    assert "re-run" not in result.output
 
 
 def test_a_stopped_command_has_named_what_it_merged(

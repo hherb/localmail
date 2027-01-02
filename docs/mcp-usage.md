@@ -335,8 +335,9 @@ search: unknown argument 'has_attachments' (did you mean 'has_attachment'?); sup
 ```
 
 This holds for every tool and whatever the value, `null` included. Nothing is
-searched. Two slips it catches: `filters` (the filters of `POST /v1/search` are
-separate arguments here) and `from` (here it is `from_addr`). Each tool's
+searched. Past ten unknown arguments the rest are counted, not named. Two slips
+it catches: `filters` (the filters of `POST /v1/search` are separate arguments
+here) and `from` (here it is `from_addr`). Each tool's
 `inputSchema` carries `"additionalProperties": false`; where it is missing, the
 server is an older one that ignores unknown arguments and answers as if they had
 not been sent.

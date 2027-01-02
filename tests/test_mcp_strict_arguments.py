@@ -29,38 +29,63 @@ from localmail.mcp import build_as_provider, build_mcp_server  # noqa: E402
 
 from tests._search_response_fakes import empty_search_response  # noqa: E402
 
-#: Each tool with arguments it accepts, so only the unknown one is at fault.
-VALID_CALLS: dict[str, dict[str, Any]] = {
-    "search": {"query": "invoice"},
-    "get_message": {"message_id": "1"},
-    "get_attachment": {"sha256": "00"},
-    "list_messages": {"limit": 1},
+#: A value for every argument each tool publishes. Each differs from its
+#: parameter's default, so one that is dropped on the way is noticed.
+EVERY_ARGUMENT: dict[str, dict[str, Any]] = {
+    "search": {
+        "query": "invoice", "sort": "date", "sort_order": "asc", "limit": 7,
+        "cursor": "c", "account_ids": ["1"], "folder_ids": ["2"],
+        "date_from": "2026-01-01", "date_to": "2026-02-01", "from_addr": "a",
+        "to": "b", "subject": "s", "attachment_name": "n", "has_attachment": True,
+        "lang": "en", "from_me": False, "not_from": "c", "not_to": ["d"],
+        "not_subject": "e", "not_attachment_name": "f", "not_lang": "de",
+        "smart": True,
+    },
+    "get_message": {"message_id": "7", "headers": "full"},
+    "get_attachment": {"sha256": "ab", "mode": "metadata"},
+    "list_messages": {"account_ids": ["1"], "folder_ids": ["2"], "limit": 7,
+                      "cursor": "c"},
     "list_accounts": {},
 }
 
-#: A value for every argument `search` documents. Each differs from its
-#: parameter's default, so one that is dropped on the way is noticed.
-EVERY_SEARCH_ARGUMENT: dict[str, Any] = {
-    "query": "invoice", "sort": "date", "sort_order": "asc", "limit": 7,
-    "cursor": "c", "account_ids": ["1"], "folder_ids": ["2"],
-    "date_from": "2026-01-01", "date_to": "2026-02-01", "from_addr": "a",
-    "to": "b", "subject": "s", "attachment_name": "n", "has_attachment": True,
-    "lang": "en", "from_me": False, "not_from": "c", "not_to": ["d"],
-    "not_subject": "e", "not_attachment_name": "f", "not_lang": "de",
-    "smart": True,
+_SEARCH_TOP_LEVEL = {"query", "sort", "sort_order", "limit", "cursor", "smart"}
+
+#: What each tool's body must be handed for the call above.
+REACHES_THE_BODY: dict[str, dict[str, Any]] = {
+    "search": {
+        **{k: EVERY_ARGUMENT["search"][k] for k in _SEARCH_TOP_LEVEL},
+        "filters": {{"from_addr": "from"}.get(k, k): v
+                    for k, v in EVERY_ARGUMENT["search"].items()
+                    if k not in _SEARCH_TOP_LEVEL},
+    },
+    "get_message": {"message_id": 7, "headers": "full"},
+    "get_attachment": {"sha256": "ab", "mode": "metadata"},
+    "list_messages": {"account_ids": [1], "folder_ids": [2], "limit": 7,
+                      "cursor": "c"},
+    "list_accounts": {},
+}
+
+#: What each stubbed body answers; the SDK validates `search`'s output.
+_BODY_ANSWERS: dict[str, Any] = {
+    "search": empty_search_response, "get_message": dict,
+    "get_attachment": dict, "list_messages": dict, "list_accounts": list,
 }
 
 
 @pytest.fixture
-def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """What reached the search body; empty when the call was refused."""
-    recorded: dict[str, Any] = {}
+def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """The keyword arguments that reached a tool's body, by tool; empty when
+    the call was refused."""
+    recorded: dict[str, dict[str, Any]] = {}
 
-    def _record(**kwargs: Any) -> Any:
-        recorded.update(kwargs)
-        return empty_search_response()
+    def _stub(tool: str) -> Any:
+        def _record(*_conn: Any, **kwargs: Any) -> Any:
+            recorded[tool] = kwargs
+            return _BODY_ANSWERS[tool]()
+        return _record
 
-    monkeypatch.setattr(server_mod.tools, "tool_search", _record)
+    for tool in _BODY_ANSWERS:
+        monkeypatch.setattr(server_mod.tools, f"tool_{tool}", _stub(tool))
     monkeypatch.setattr(server_mod, "_current_user_id", lambda: 1)
     return recorded
 
@@ -79,17 +104,30 @@ def _call(server: FastMCP, tool: str, arguments: dict[str, Any]) -> Any:
     return asyncio.run(server.call_tool(tool, arguments))
 
 
+def _schemas(server: FastMCP) -> dict[str, dict[str, Any]]:
+    return {t.name: t.inputSchema for t in asyncio.run(server.list_tools())}
+
+
 def test_the_calls_below_cover_every_tool(server: FastMCP) -> None:
-    assert VALID_CALLS.keys() == {t.name for t in asyncio.run(server.list_tools())}
+    assert EVERY_ARGUMENT.keys() == _schemas(server).keys()
 
 
-@pytest.mark.parametrize("tool", VALID_CALLS)
+@pytest.mark.parametrize("tool", EVERY_ARGUMENT)
 def test_every_tool_refuses_an_unknown_argument_by_name(
     server: FastMCP, seen: dict[str, Any], tool: str,
 ) -> None:
     with pytest.raises(ToolError, match=f"{tool}: unknown argument 'bogus'"):
-        _call(server, tool, {**VALID_CALLS[tool], "bogus": 1})
+        _call(server, tool, {**EVERY_ARGUMENT[tool], "bogus": 1})
     assert seen == {}
+
+
+@pytest.mark.parametrize("tool", EVERY_ARGUMENT)
+def test_every_tool_still_takes_every_argument_it_publishes(
+    server: FastMCP, seen: dict[str, Any], tool: str,
+) -> None:
+    assert EVERY_ARGUMENT[tool].keys() == _schemas(server)[tool]["properties"].keys()
+    _call(server, tool, EVERY_ARGUMENT[tool])
+    assert {k: seen[tool][k] for k in REACHES_THE_BODY[tool]} == REACHES_THE_BODY[tool]
 
 
 @pytest.mark.parametrize("arguments, named", [
@@ -109,31 +147,55 @@ def test_search_refuses_the_slips_an_agent_is_likely_to_make(
     assert seen == {}
 
 
-def test_search_still_takes_every_argument_it_documents(
+def test_an_argument_of_another_tool_is_refused(
     server: FastMCP, seen: dict[str, Any],
 ) -> None:
-    [schema] = [t.inputSchema for t in asyncio.run(server.list_tools())
-                if t.name == "search"]
-    assert EVERY_SEARCH_ARGUMENT.keys() == schema["properties"].keys()
-    _call(server, "search", EVERY_SEARCH_ARGUMENT)
-    top_level = {"query", "sort", "sort_order", "limit", "cursor", "smart"}
-    assert {k: seen[k] for k in top_level} == {
-        k: EVERY_SEARCH_ARGUMENT[k] for k in top_level}
-    assert seen["filters"] == {
-        {"from_addr": "from"}.get(k, k): v
-        for k, v in EVERY_SEARCH_ARGUMENT.items() if k not in top_level}
+    """Each tool is held to its own schema, not to every tool's."""
+    with pytest.raises(ToolError, match="list_messages: unknown argument 'query'"):
+        _call(server, "list_messages", {"query": "invoice"})
+    assert seen == {}
 
 
 def test_every_published_schema_says_it_is_closed(server: FastMCP) -> None:
     """A client that reads the schema can tell before it calls, and can tell
     this server from an older one that dropped the argument."""
-    for tool in asyncio.run(server.list_tools()):
-        assert tool.inputSchema["additionalProperties"] is False, tool.name
+    for tool, schema in _schemas(server).items():
+        assert schema["additionalProperties"] is False, tool
+
+
+def _takes_an_object(schema: Any) -> bool:
+    if isinstance(schema, dict):
+        return (schema.get("type") == "object" or "$ref" in schema
+                or any(_takes_an_object(v) for v in schema.values()))
+    return isinstance(schema, list) and any(_takes_an_object(v) for v in schema)
+
+
+def test_no_tool_takes_an_object_as_an_argument(server: FastMCP) -> None:
+    """The refusal reads top-level names. Inside an object-valued argument the
+    SDK would still drop an unknown key, which is #368 one level down: teach
+    `StrictFastMCP` to close nested schemas before adding such a parameter."""
+    assert _takes_an_object({"a": {"anyOf": [{"$ref": "#/$defs/Inner"}]}})
+    for tool, schema in _schemas(server).items():
+        assert not _takes_an_object(schema["properties"]), tool
 
 
 def test_an_unknown_tool_is_still_reported_as_one(server: FastMCP) -> None:
     with pytest.raises(ToolError, match="Unknown tool: nope"):
         _call(server, "nope", {"bogus": 1})
+
+
+def test_a_tool_the_server_does_not_publish_cannot_be_called(
+    server: FastMCP, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a published schema there is nothing to hold the call to, so it
+    is refused instead of run unchecked."""
+    async def _publishes_nothing(self: FastMCP) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(FastMCP, "list_tools", _publishes_nothing)
+    with pytest.raises(ToolError, match="Unknown tool: list_accounts"):
+        _call(server, "list_accounts", {})
+    assert seen == {}
 
 
 def test_the_authorization_server_build_refuses_too(db_dsn: str) -> None:

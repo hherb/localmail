@@ -9,7 +9,12 @@ were filtered. As of 1.30.0 the SDK has no option for this.
 
 Only the SDK's public ``call_tool`` and ``list_tools`` are overridden; both are
 what it registers as its protocol handlers. ``tests/test_mcp_integration.py``
-makes the calls over the wire, so an SDK that stops using them fails a test.
+reads the list and makes the calls over the wire, so an SDK that stops using
+either fails a test.
+
+Top-level names only. Inside an object-valued argument the SDK would still
+drop an unknown key; no tool takes one, and
+``test_no_tool_takes_an_object_as_an_argument`` fails when one does.
 """
 from __future__ import annotations
 
@@ -40,13 +45,15 @@ class StrictFastMCP(FastMCP):
         """Call a tool, or raise `ToolError` naming what it does not declare.
 
         A tool is held to the schema it publishes, so the two cannot disagree.
-        An unknown tool is left to the SDK to report.
+        One that is not published has no schema to be held to and is refused
+        as unknown, in the SDK's words.
         """
-        for tool in await self.list_tools():
-            if tool.name == name:
-                error = unknown_names_error(
-                    arguments, supported=tool.inputSchema.get("properties", {}),
-                    noun="argument")
-                if error is not None:
-                    raise ToolError(f"{name}: {error}")
+        published = {tool.name: tool for tool in await self.list_tools()}
+        if name not in published:
+            raise ToolError(f"Unknown tool: {name}")
+        error = unknown_names_error(
+            arguments, supported=published[name].inputSchema.get("properties", {}),
+            noun="argument")
+        if error is not None:
+            raise ToolError(f"{name}: {error}")
         return await super().call_tool(name, arguments)

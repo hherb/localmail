@@ -82,7 +82,7 @@ The HTTP route has to see extra keys to report them:
 
 - `SearchFiltersModel` switches to `extra: "allow"`.
 - The route forwards `model_dump(by_alias=True, exclude_none=True)` merged with `model_extra`, so an unknown key reaches `run_search` even when its value is `null`.
-- The MCP tool declares typed parameters and cannot produce one. **Correction (#366 review):** it cannot produce an unknown *filter key*, but an unknown *tool argument* is silently dropped by FastMCP's argument model. That is #368.
+- The MCP tool declares typed parameters and cannot produce one. **Correction (#366 review):** it cannot produce an unknown *filter key*, but an unknown *tool argument* is silently dropped by FastMCP's argument model. That is #368. (**Fixed since**: refused by name, see `docs/dev/mcp.md`.)
 
 `_KNOWN_UNSUPPORTED_FILTER_KEYS` and its check are deleted: always empty, and superseded. A test pins that the model's wire names equal `_SUPPORTED_FILTER_KEYS`, which is the drift that machinery existed for: a field accepted by the model and silently unsupported downstream.
 

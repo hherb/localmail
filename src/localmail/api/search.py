@@ -77,7 +77,7 @@ _SUPPORTED_FILTER_KEYS = frozenset({
 
 
 def filter_key_error(filters: Mapping[str, object]) -> str | None:
-    """Name every key that is not a filter, or ``None`` when all of them are.
+    """Name the keys that are not filters, or ``None`` when all of them are.
 
     Refused by name rather than dropped (#364): an ignored key answers a
     filtered question with unfiltered results and a 200. A key is judged

@@ -62,7 +62,13 @@
     </ul>
     <p>Both threads share a Postgres connection pool and a
     <code>threading.Event</code> stop signal. On any failure they reconnect
-    with exponential backoff (1 s → 60 s cap). SIGTERM / SIGINT shut them
+    with exponential backoff (1 s → 60 s cap). When the mail server answers
+    that the account is over its quota (Gmail's wording is
+    <code>[OVERQUOTA] Account exceeded command or bandwidth limits</code>),
+    they wait 5 minutes, then 10, then 15 between attempts, and
+    <code>localmail daemon status</code> shows the worker as
+    <code>reconnecting</code> with that answer. Nothing needs doing: syncing
+    resumes by itself. SIGTERM / SIGINT shut them
     down cleanly. If Postgres isn't reachable yet when the daemon starts (for
     example, it is still booting), the daemon waits and retries instead of
     crashing.</p>

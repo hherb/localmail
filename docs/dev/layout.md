@@ -65,6 +65,9 @@ src/localmail/
   uids.py           # pure UID arithmetic: archive allocation, checkpoint clamp,
                     #   SEARCH windows (uid_search_specs, #472)
   retry.py          # next_backoff (pure) + retry_with_backoff (stop-aware) (#133)
+  reconnect.py      # the IDLE and poll workers' wait before a reconnect:
+                    #   is_over_quota, ReconnectBackoff, heartbeat_slices (pure),
+                    #   report_failure, wait_reconnecting (beats while it waits)
   upgrade_estimate.py # `estimate-upgrade`: size/duration for lock-heavy migrations
   sync.py           # upsert_*, process_one_message, sync_mailbox, sync_account,
                     #   record_failed_message, retry_failed_messages, folders_to_sync

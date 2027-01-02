@@ -17,6 +17,42 @@ CLAUDE.md says when to read this file.
   exponential backoff (1s → 60s cap) on failure. SIGTERM/SIGINT cleanly stop
   IDLE and join threads.
 
+  **An account over its quota is retried after minutes, not seconds**
+  (`reconnect.py`, session 119). Gmail answers the first command after a login
+  that itself succeeds with `BYE [OVERQUOTA] Account exceeded command or
+  bandwidth limits.` On the DGX that lasted about half an hour at a time for
+  `hherb-dmc` through 2 January 2027, with passes that worked in between. At
+  the 60 s ceiling both workers logged in once a minute against an account
+  already over its limit: 364 poll passes in 15 hours, two tracebacks each.
+  No mail was lost; the next pass resumes from the last checkpoint.
+  - **Why that account was over its quota is not known.** Its first sync
+    (92,000 messages) had finished the night before, but `List-subscriptions`
+    stored 490,000 in the same two days without one refusal. Other clients of
+    the same mailbox were not looked at.
+  - **Two backoffs, one per kind of failure** (`ReconnectBackoff`): 1 s → 60 s
+    for anything else, 5 min → 15 min for a quota refusal. They do not advance
+    each other: a dropped connection says nothing about the quota, and a
+    refusal proves the connection works. Both start over when a poll pass
+    works, or when an IDLE session held for more than `MAX_BACKOFF_SECONDS`.
+  - **15 min is the ceiling because INBOX waits behind it too.** Once the
+    quota is back, new mail is at most that late, at about 100 logins a day
+    for each worker while it is not (1,400 before).
+  - **`is_over_quota` reads the error text**, since imaplib raises a BYE as a
+    plain `IMAP4.abort`: RFC 5530's `[OVERQUOTA]` code, or Gmail's wording
+    without it. Only IMAP errors count, anywhere in the `raise … from` chain,
+    so the same words in a mail being parsed do not.
+  - **The refusal is one WARNING with no traceback** (`report_failure`): the
+    server's answer is the whole story. Other failures keep `… crashed for
+    <account>` at ERROR with the traceback.
+  - **The wait re-beats `reconnecting` every `HEARTBEAT_SECONDS`**
+    (`wait_reconnecting`), ordinary waits included. A worker that waits on
+    purpose for 15 min would otherwise read `STALE` after
+    `heartbeat_stale_seconds` (120). The pieces are counted down rather than
+    read off a clock, so a test can freeze `time.monotonic`.
+  - Not done: the two workers of one account do not share the refusal (each
+    finds out with its own login), and the wait is not kept across a restart.
+    So `localmail daemon restart-account N` tries at once.
+
   **Every IMAP socket carries TCP keepalive (60 s idle, 30 s interval), and
   that is #416's fix.** Something on the network path drops a silent TCP
   flow without telling either end (Mac: after 7–9 min; DGX: under 7), and a silent connection

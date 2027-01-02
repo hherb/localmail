@@ -29,6 +29,13 @@ from .idle_wait import (
     wait_for_idle,
 )
 from .imap_client import open_connection
+from .reconnect import (
+    BACKOFF_MAX_S,
+    ReconnectBackoff,
+    is_over_quota,
+    report_failure,
+    wait_reconnecting,
+)
 from .sync import sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
 
@@ -37,7 +44,7 @@ log = logging.getLogger(__name__)
 INBOX = "INBOX"
 HEARTBEAT_SECONDS = 30
 RENEW_GUARD_SECONDS = 5
-MAX_BACKOFF_SECONDS = 60.0
+MAX_BACKOFF_SECONDS = BACKOFF_MAX_S
 # On a stop or after a BYE, how long to wait for each reply to what is still sent
 # (an IDLE, the closing DONE, LOGOUT). `imap_timeout_s` (60 s) would outlast the
 # daemon's 30 s shutdown grace, and hold back the report of a BYE.
@@ -59,8 +66,11 @@ def _said_bye(imap: Any, text: str) -> ServerSaidBye:
 
 
 def run_inbox_idle_loop(ctx: WorkerContext) -> None:
-    """Long-running loop: open IMAP, run an IDLE session, reconnect on failure."""
-    backoff = 1.0
+    """Long-running loop: open IMAP, run an IDLE session, reconnect on failure.
+
+    The wait before a reconnect is `reconnect`'s: seconds for a dropped
+    connection, minutes when the server says the account is over its quota."""
+    backoff = ReconnectBackoff()
     while not ctx.stop.is_set():
         started = time.monotonic()
         try:
@@ -69,14 +79,13 @@ def run_inbox_idle_loop(ctx: WorkerContext) -> None:
             # A session returns only on a stop, so a healthy one is known by how
             # long it held. One that drops at once must keep backing off.
             if time.monotonic() - started > MAX_BACKOFF_SECONDS:
-                backoff = 1.0
-            log.exception("inbox-idle session crashed for %s", ctx.account.name)
-            safe_heartbeat(ctx.pool, worker_kind="idle",
-                           account_id=ctx.account_id, state="reconnecting",
-                           last_error_msg=str(exc))
-            if ctx.stop.wait(backoff):
+                backoff = ReconnectBackoff()
+            wait_s, backoff = backoff.after_failure(over_quota=is_over_quota(exc))
+            report_failure(log, what="inbox-idle session", account_name=ctx.account.name,
+                           exc=exc, wait_s=wait_s)
+            if wait_reconnecting(ctx, worker_kind="idle", seconds=wait_s,
+                                 error=str(exc), every_s=HEARTBEAT_SECONDS):
                 break
-            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 def _one_inbox_session(ctx: WorkerContext) -> None:

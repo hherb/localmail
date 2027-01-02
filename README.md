@@ -1309,8 +1309,8 @@ conflict instead; until then, don't send both. The desktop client resolves
 it for you: an operator typed over a contradicting filter chip replaces that
 chip's value when you search. A structured date must be a single token of
 ASCII digits (`2024-01-15`, or `2024-1-15` as the query syntax allows);
-`2024-01- 15` is refused rather than split. The MCP tool still ignores an
-argument it does not declare
+`2024-01- 15` is refused rather than split. The MCP tools likewise refuse an
+argument they do not declare, as a tool error that names it
 ([#368](https://github.com/hherb/localmail/issues/368)). Closes
 [#364](https://github.com/hherb/localmail/issues/364).
 

@@ -26,8 +26,8 @@ API_MAJOR = 1
 # A server at api_minor >= 1 refuses both with a 400 naming the unknown field
 # (#364); one older than that has no unknown-field check and ignores them
 # silently. Bumped anyway, so a client can feature-detect without provoking a
-# refusal. HTTP only: the MCP `search` tool takes neither and #368 drops an
-# unknown tool argument silently, so this counter over-promises there.
+# refusal. HTTP only: the MCP `search` tool takes neither, so this counter
+# over-promises there; an agent that trusts it is refused by name (#368).
 # 4: web-search syntax in the search `query` — `OR`, `"phrase"`, `-word`
 # (#419). An older server reads each as a required plain word — so `-word`
 # *requires* the word — and answers 200, so this is the only way a client

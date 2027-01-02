@@ -103,7 +103,12 @@ async def _drive(port, token, granted):
                     "search", {"query": "invoice", "sort": "date"})
                 smart_res = await session.call_tool(
                     "search", {"query": "invoice", "sort": "date", "smart": True})
-                return accounts_res, search_res, smart_res
+                refused = {
+                    tool.name: await session.call_tool(tool.name, {"bogus": 1})
+                    for tool in tools.tools
+                }
+                schemas = {tool.name: tool.inputSchema for tool in tools.tools}
+                return accounts_res, search_res, smart_res, refused, schemas
 
 
 def _payload(call_result):
@@ -123,7 +128,8 @@ def test_mcp_end_to_end_acl_scoped(db_dsn, db_conn):
                      mcp_config=McpConfig(enabled=True))
     server, thread, port = _start(app)
     try:
-        accounts_res, search_res, smart_res = asyncio.run(_drive(port, token, granted))
+        accounts_res, search_res, smart_res, refused, schemas = asyncio.run(
+            _drive(port, token, granted))
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -147,6 +153,13 @@ def test_mcp_end_to_end_acl_scoped(db_dsn, db_conn):
     smart_page = _payload(smart_res)
     assert smart_page["rewrite_skipped"] is True
     assert smart_page["results"], "smart search must still return results un-rewritten"
+
+    # #368: the refusal and the closed schema live in methods the SDK calls.
+    # Only a call over the wire notices an SDK that no longer calls them.
+    for name, result in refused.items():
+        assert result.isError, f"{name} accepted an argument it does not declare"
+        assert f"{name}: unknown argument 'bogus'" in result.content[0].text
+        assert schemas[name].get("additionalProperties") is False, name
 
 
 def test_mcp_rejects_missing_bearer(db_dsn, db_conn):

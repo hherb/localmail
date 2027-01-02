@@ -1,23 +1,25 @@
 # NEXT_SESSION.md — localmail handoff
 
-> **Status as of 2027-01-01 (session 117: #507 merged and deployed on the DGX;
-> stored Message-Ids can be repaired).** `main` is **`1c0ea72`** (#507 merged).
-> **PR #508** (`fix/504-repair-message-ids`) is open, with this handoff: code
-> `fc3eb0a` and the review rounds `455f081` and `1458fb6`, no migration.
+> **Status as of 2027-01-02 (session 118: the DGX's stored Message-Ids are
+> repaired; the MCP tools refuse unknown arguments).** `main` is **`4df685f`**
+> (#508 merged). **PR #509** (`fix/368-mcp-unknown-arguments`) is open, with this
+> handoff: code `493e7c4` and `80dd6ae` (the review round), no migration.
 >
-> **The DGX runs `1c0ea72`** (`api_minor` 11, migration `0042`), deployed
-> 2027-01-01 11:47 AEDT, and `recover-dropped-messages` has run there. **The Mac
-> was not checked** (not reachable from the DGX); it was last reported on
-> `2906c47` (`api_minor` 10, migration 0040).
+> **The DGX runs `4df685f`** (`api_minor` 11, migration `0042`), restarted
+> 2027-01-02 10:23 AEDT. **It has three accounts since 1 January 22:34**:
+> `hherb-dmc` and `List-subscriptions` were added there, and the first sync of
+> `List-subscriptions` is still running (item 0a). **The Mac was not checked** (not
+> reachable from the DGX); it was last reported on `2906c47` (`api_minor` 10,
+> migration 0040).
 >
-> **Open issues: 24** (#503 closed by #507). Merging #508 closes #504.
+> **Open issues: 24** (#504 closed by #508; #510 filed). Merging #509 closes #368.
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
 > **Leftover worktrees:** `.claude/worktrees/bottie-bearer-token-dbc203` on
 > the Mac (carried; ask before removing), and there
 > `../localmail-extra-senders` (#502's, merged). On the DGX only
-> `~/src/localmail-wt/msgid-repair` (#508's; remove it once merged).
+> `~/src/localmail-wt/mcp-strict-args` (#509's; remove it once merged).
 
 ## Project context (1-minute version)
 
@@ -30,44 +32,53 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - **Tauri 2 + Svelte 5 GUI** under `gui/`.
 - **kastellan** consumes `/v1` over REST with an API key.
 
-## What we shipped this session (117)
+## What we shipped this session (118)
 
-### PR #508 (open): `localmail repair-message-ids` (#504)
+### PR #509 (open): the MCP tools refuse an argument they do not declare (#368)
 
-- `fc3eb0a`: rewrites stored Message-Ids that an older parser left with white
-  space around them, and merges two rows when they are byte for byte the same
-  mail (your ruling). The older row keeps all labels. `parse_message` now strips
-  `In-Reply-To` the same way.
-- **Review round, `455f081`:** each pair is printed as soon as it is committed;
-  the surviving row takes over the only known `internal_date`; the one race left
-  is documented (see the risks).
-- **Second review round, `1458fb6`:** no data loss or wrong merge found. A row that
-  is gone at the write is counted and the command exits 1; without migration 0042
-  it names `init-db`; the parser drops NULs before it strips an id; the docs say to
-  restart the daemon first. The runbook's index check did not work (`\\di`).
-- **Verified on a restored copy of the DGX archive:** 1,809 ids and 825
-  In-Reply-Tos repaired, 2 pairs merged, 12 s; no padded id left; 96,357 labels
-  before and after; a second run changes nothing (run on `fc3eb0a`). All 1,811
-  mails, seen again, are matched to their own row. **It has not run on a live
-  archive yet**; the dry run on the live DGX one (read-only, 1 s, repeated on
-  `1458fb6`) gives the same numbers.
-- **Tests (DGX):** 5,785 passed, 2 skipped; mypy no issues in 184 files;
-  23 mutations and 12 more in the second round, each caught. The GUI is untouched and was not run.
+- `493e7c4`: a misspelled filter, HTTP's `filters` object or HTTP's `from` used to
+  be dropped, and the agent got unfiltered results. Now the call is an error that
+  names the argument and lists what the tool takes. All five tools; each input
+  schema says `additionalProperties: false`.
+- `mcp/strict_tools.py` overrides two public SDK methods (SDK 1.30.0 has no option
+  for it, and the issue's workaround needs private attributes). The wording is
+  shared with `/v1/search` in the new `unknown_names.py`.
+- `80dd6ae`, the review round (four review agents; no defect found in the refusal):
+  - A tool missing from the published list is refused as unknown, not passed on
+    unchecked. Not reachable today.
+  - A refusal names at most ten unknown names and counts the rest (`MAX_NAMED`);
+    `/v1/search`'s filter keys share the cap.
+  - Tests added: the closed schema over the wire; every tool called with every
+    argument it publishes; another tool's argument is refused; no tool takes an
+    object-valued argument (inside one the SDK would still drop a key).
+  - Five wording corrections in the docs and comments.
+- **#510 filed, open**: the SDK rewrites a declared argument's *value*.
+  `subject="null"` arrives as no filter, and `has_attachment` and `smart` are lax
+  where `from_me` is strict. It predates #509 and needs a design decision.
+- **Tests (DGX):** 5,816 passed, 2 skipped (10 shards, 0:54 at load 5); mypy no
+  issues in 186 files. Ten mutations: nine caught, one led to an added test that
+  catches it. The GUI is untouched and was not run.
 
-### #507 merged (`1c0ea72`) and deployed on the DGX
+### #508 merged (`4df685f`) and the DGX repaired
 
-- Dump first (`~/localmail-backups/localmail-pre-0042-20270101T114431.dump`,
-  7.8 GB), then `0042`, restart, recovery. Counts below.
-- **`recover-dropped-messages`, first run on a real archive:** 4 mails stored, 12
-  folder links corrected, exit 0, nothing in `list-failed`, 5¾ minutes. Each of
-  the four pairs now has both mails in All Mail and Important.
-  A second run stored 0 and corrected 0. No WARNING or ERROR in either service's
-  log since the restart.
-- The dry run said 4 links, not 12: it does not count the stored mail's own link
-  when both mails are in one folder. Harmless; not changed.
-- **That dump does not restore completely by default.** Both vector indexes fail
-  on the container's 64 MB `/dev/shm`. Everything else restores. How to
-  avoid it is in `docs/operations/upgrade-runbook.md`, "Restoring a dump".
+- Restarted both services, then `repair-message-ids`: 1,809 Message-Ids and 825
+  In-Reply-Tos, 2 pairs merged (38704 into 23290, 38703 into 35623), 10 s. A second
+  run printed 0, 0 and 0. No padded id is left; `horst-gmail` has 96,380 labels
+  before and after. No new `list-failed` row.
+- All padded rows were in `horst-gmail`. The two removed rows are in the dump of
+  1 January (`~/localmail-backups/localmail-pre-0042-20270101T114431.dump`).
+  No new dump was taken, so **nothing backs up the two new accounts' rows**;
+  their mail is still on Gmail.
+
+## What we shipped in session 117
+
+- **#507** (`1c0ea72`) deployed on the DGX; `recover-dropped-messages` stored 4 mails
+  there and corrected 12 folder links. Its dry run counts fewer links than the run
+  corrects (4, not 12); harmless, not changed.
+- **#508** (`fc3eb0a`, `455f081`, `1458fb6`): `localmail repair-message-ids` (#504).
+- **A dump does not restore completely by default**: both vector indexes fail on
+  the container's 64 MB `/dev/shm`. See `docs/operations/upgrade-runbook.md`,
+  "Restoring a dump".
 
 ## What we shipped in session 116
 
@@ -93,15 +104,29 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 
 ## What's next
 
-### 0. **Merge #508** (yours), then repair the DGX
-- Check CI first. On the DGX: pull, sync, restart both services (code only), then
-  `localmail repair-message-ids --dry-run` and the same without `--dry-run`.
-- **Acceptance:** 1,809 + 825 repaired and 2 pairs merged (38704 into 23290, 38703
-  into 35623); a second run prints 0, 0 and 0; the first counting query in #504
-  gives 0; the number of `message_labels` rows does not change.
-- Then `git worktree remove ~/src/localmail-wt/msgid-repair`.
+### 0. **Merge #509** (yours), then deploy it on the DGX
+- Check CI first. On the DGX: pull, sync, restart `localmail-serve` only (the change
+  is in the server; the daemon can go on syncing).
+- **Acceptance:** `/v1/version` names the merge commit; an MCP call with a made-up
+  argument is refused by name; a normal search still answers.
+- Then `git worktree remove ~/src/localmail-wt/mcp-strict-args`.
 
-### 0a. **Deploy the Mac: migrate, restart, repair, recover**
+### 0a. **See the DGX's new accounts through their first sync**
+- On 2 January 10:29 AEDT: `hherb-dmc` 92,215 messages and idle;
+  `List-subscriptions` 434,465 and still reading All Mail. 566,000 in all, 30 GB.
+  `daemon status` calls that worker `STALE` during a long folder; the count rises.
+- **Semantic search lags by days**: 487,000 messages have no chunks yet, and the
+  embedder does 100 to 150 chunks a minute (CPU). At that rate it needs about a
+  week. Keyword search covers a message as soon as it is stored.
+- **Acceptance:** the `poll` worker of account 3 is `idle`; `list-failed` shows only
+  `hherb-dmc/[Gmail]/Important` uid 5263 (the `iso2022_jp` mail, known from the
+  Mac); the Sent-folder check gives 0 unmarked. It did for `horst-gmail` (3,380) and
+  `hherb-dmc` (5,739). `List-subscriptions` had no Sent folder stored yet; on the
+  Mac 8,473 of its sent mails were unmarked, which listing its other addresses in
+  `/admin` settles.
+- Then take a `pg_dump`.
+
+### 0b. **Deploy the Mac: migrate, restart, repair, recover**
 - **First** `grep -E 'fastembed_cache_dir|runtime_dir'
   ~/.config/localmail/config.toml`. If a value starts with `~`, follow
   README's "Upgrading with a `~` in this setting" before restarting.
@@ -116,7 +141,7 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - Archive accounts have no server: import their sources again if you still have
   them (after the repair).
 
-### 0b. **Tell kastellan** (yours)
+### 0c. **Tell kastellan** (yours)
 - It can raise its minimum `api_minor` to 9, pass `from_me` through, read the
   served field and drop its own `/v1/accounts` request (hherb/kastellan PR
   1149's workaround). At 10 it can send `not_from` and the others; it must
@@ -124,15 +149,16 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   requiring the word. A query with `-has:`, `-from_me:`, `-after:` and so on
   is a 400 now.
 
-### 0c. **#368: the MCP search tool ignores arguments it does not know** (the best
-next code task; does not need the Mac)
-- The issue lists three ways. I would take the first (forbid extra arguments on
-  every tool, with a test that fails loudly when the SDK changes), after checking
-  whether the installed SDK offers a supported option by now.
-- **Acceptance:** a call with a misspelled or unknown argument is refused with an
-  error that names it, for every `/mcp` tool; all documented arguments still
-  work; `docs/dev/mcp.md` says so. Check first what kastellan sends, or say in
-  the PR that it was not checked.
+### 0d. **The best next code task: #485 or #369, each after a decision of yours**
+- **#485** (an attached mail or a nested `mixed` part is stored empty): decide in
+  which order the recovered parts join a message's attachment list. Then a parser
+  fix and a re-parse like #484's. **Acceptance:** an attached `.eml` is listed with
+  its real size, can be downloaded and is found by its text; existing attachment
+  indexes do not move.
+- **#369** (`from:bob` in the query against a `from` filter of `alice`: the last one
+  wins in silence): refuse the conflict, or keep it. **Acceptance if refused:** a 400
+  over HTTP and an error over MCP that name both values.
+- Needs no decision: the quota retries in item 4.
 
 ### 1. **What is left on the Mac after the deploy**
 - **Time it:** the date page and a ranked search for `invoice` and `invoice
@@ -145,7 +171,7 @@ next code task; does not need the Mac)
 - **Check the Mac's Node before `npm test`:** jsdom 31 needs Node 22.22.2+,
   24.15+ or 26+ (`node --version`). `npm ci` first; the lock changed.
 - **Sent mail `from_me` misses:** 80 messages of `hherb-dmc` and 8,473 of
-  `List-subscriptions`. Settled by item 0a.
+  `List-subscriptions`. Settled by item 0b.
 
 ### 2. **Look at the embedded-images toggle in the running GUI** (Mac, 5 minutes)
 - Open a mail with a logo in its body and a real attachment (step 10 of the
@@ -167,6 +193,20 @@ next code task; does not need the Mac)
   renumbering bug #481 fixed did not strike there.
 
 ### 4. **Other candidates**
+- **#510** (from #509's review): over MCP the SDK rewrites a declared argument's
+  value, so `subject="null"` is no filter. Needs your decision between plain `str`
+  parameters and a refusal in `StrictFastMCP.call_tool`; both are in the issue.
+- **From session 118, none filed:**
+  - **The poll worker tries again about every 63 s while Gmail answers
+    `OVERQUOTA`**: 79 crashed passes for `hherb-dmc` between 03:36 and 10:05 on
+    2 January, each with two tracebacks. A longer wait for that answer would be
+    kinder to the quota and the log. Mail is not lost; the next pass resumes.
+  - **125 of the DGX's 268 failed extractions are `take_load_error`** (the
+    docling-parse bug below), 86 are password-protected files. Whether another
+    reader opens those 125 was not checked.
+  - **The daemon held 25 GB (peak 41 GB) after the new accounts' attachments**, and
+    the host's swap was full. 8.5 GB five minutes after the restart. Cause not
+    looked at.
 - **From #498, none filed:** excluding by folder *id* (`-folder_id:` is
   refused; `-folder:NAME` works); a chip or a form field for exclusions in
   the desktop GUI (typed into the box they work); a `localmail search` flag.
@@ -176,7 +216,7 @@ next code task; does not need the Mac)
   a Sent-folder check from `mailboxes.flags`.
 - **#485** (attached mails and nested `mixed` parts are stored empty; needs a
   decision on entry order, then a re-parse like #484's).
-- **#369** (refuse conflicting filters; decide first), **#368**, **#285** (ruff
+- **#369** (refuse conflicting filters; decide first), **#285** (ruff
   in CI?), #363, #459, #482.
 - `HttpError::from_reqwest` still uses bare `is_timeout()` (carried).
 - **A mutation harness or shard runner that drops its scratch databases
@@ -214,10 +254,19 @@ next code task; does not need the Mac)
 - **docling deprecations in the suite:** `force_full_page_ocr` is
   deprecated (pydantic warning, docling 2.142); check whether our
   `_ocr_the_whole_page` or docling itself sets it before the next bump.
-- **Issues:** #369, #368; #375; #357; #363, #285;
+- **Issues:** #369; #375; #357; #363, #285;
   robustness #226, #225/#227, #200/#211, #206, #204, #25.
 
 ## Rulings made this session
+
+Mine (session 118; say if you want any changed):
+- **An unknown MCP argument is refused even when it is `null`**, as over HTTP.
+- **`api_minor` stays 11**: no `/v1` answer changed. An MCP client can see the new
+  behaviour in the tool's schema.
+- **No new dump before the DGX repair**: every row it touched was in the dump of
+  the day before.
+
+## Rulings of earlier sessions
 
 Yours (session 117): identical copies are merged into the older row (#504).
 
@@ -227,8 +276,6 @@ Mine (session 117; say if you want any changed):
 - **The removed id is not announced**: `/v1/changes` reports insertions only, so a
   client that kept it gets a 404. The command prints each merged pair.
 - **`In-Reply-To: <>` is stored as nothing**, like an empty Message-Id.
-
-## Rulings of earlier sessions
 
 Yours (session 116): both mails are kept; data loss is not acceptable (#503).
 
@@ -312,18 +359,26 @@ Carried from session 108 (yours): codes next to punctuation are left alone
 
 In this list #477 is merged and deployed on both hosts.
 
+00000000000a. **An MCP client that sends extra arguments now gets an error** (#509).
+          kastellan is not affected (its source calls `/v1` only, never `/mcp`).
+          Which other clients use the DGX's `/mcp` was not checked.
+00000000000b. **The DGX archive is 14 times what every earlier measurement there
+          used** (40,000 messages). Timings quoted below for the DGX are from
+          before.
 0000000000a. **`messages.message_id` is no longer unique per account** (#507).
           Nothing in this repository relies on it. Whether kastellan or another
           reader of the database does was not checked.
-0000000000a2. **More rows for mail that lists return changed** (#507). None on
-          the DGX; the Mac, which holds many list mails, was not measured.
+0000000000a2. **More rows for mail that lists return changed** (#507). The
+          daemon logs each one ("a different message with the Message-Id"); by
+          2 January about 230 on the DGX, nearly all in `List-subscriptions`. The
+          Mac was not measured.
 0000000000a3. **A dropped mail with the stored one's size and date is found
           only when both are in one folder** (#507).
 0000000000b. **One race in `repair-message-ids`**: sync about to label a row that is merged
           away puts that mail into `failed_messages` (`ForeignKeyViolation`).
           `retry-failed` settles it, without the flags. No mail is lost.
-0000000000b2. **Until `repair-message-ids` has run on a host**, a mail stored there
-          in July 2026 can be stored a second time (#504).
+0000000000b2. **Until `repair-message-ids` has run on the Mac**, a mail stored
+          there in July 2026 can be stored a second time (#504). Done on the DGX.
 0000000000c. **A client that remembers a merged row's id gets a 404** (#508). On the
           DGX that is 38703 and 38704. Whether kastellan holds either was not
           checked.
@@ -514,8 +569,8 @@ cd ~/src/localmail-wt/<name> && unset VIRTUAL_ENV && ~/.local/bin/uv sync --froz
 # The test database is localmail_test in the localmail-pg container (port 5532).
 
 # Sent-folder check (#493, read-only): mail in a \Sent-flagged folder that
-# from_me does not mark, per account. Expect 0 everywhere (DGX: 0 of 3,380 on
-# 2026-12-30 and 2027-01-01). Run it where the code is #494 or later.
+# from_me does not mark, per account. Expect 0 everywhere (DGX, 2027-01-02: 0 of
+# 3,380 and 0 of 5,739; List-subscriptions not synced far enough). Run it where the code is #494 or later.
 uv run --no-sync python - <<'PY'
 import pathlib, tomllib, psycopg
 from localmail.search.sender_identity import FROM_ME_SQL, fetch_my_addresses
@@ -534,7 +589,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,785 passed, 2 skipped (session 117, on #508, in shards); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,816 passed, 2 skipped (session 118, on #509, in 10 shards, 0:54 at load 5); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database
@@ -543,7 +598,7 @@ unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,785 passed, 2 skippe
 # _lockprobe siblings AFTER the results are printed, in the background: the
 # first DROP DATABASE waits ~90 s for a checkpoint.
 # A stuck test: add  -o faulthandler_timeout=4  to get its stack.
-uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (184 files on #508)
+uvx mypy --python-executable .venv/bin/python src/localmail   # Success on both (186 files on #509)
 # The attachment eval (takes the test-DB lock; ~1.5 min; needs the extraction extra):
 PYTHONPATH=src:. uv run python tests/acceptance/run_attachment_eval.py --queries tests/fixtures/attachment_queries.json --k 20
 cd gui && npm ci && npm test -- --run && npm run check && npm audit   # 557 passed, 0 errors (DGX, session 114); npm audit last run in session 109

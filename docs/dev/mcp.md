@@ -44,7 +44,42 @@ agents. Mounted into the existing `serve` FastAPI app at `/mcp` over
   - `list_messages(account_ids, folder_ids, limit, cursor)` — keyset
     date-ordered browse, newest first.
   - `list_accounts()`.
-- **Wiring**: `FastMCP(token_verifier=…, auth=AuthSettings(issuer_url,
+- **An undeclared tool argument is refused by name (#368)**, for every tool and
+  whatever its value. The SDK's argument model drops extra arguments, so
+  `has_attachments=true`, HTTP's `filters={…}` and HTTP's `from` all returned
+  unfiltered results with nothing to say so. SDK 1.30.0 still has no option for
+  it. `mcp/strict_tools.StrictFastMCP` overrides two **public** methods:
+  `call_tool` checks the names against the tool's own published schema, and
+  `list_tools` adds `additionalProperties: false` to it.
+  - **Not the issue's workaround** (`_tool_manager`, `model_config["extra"]`,
+    `model_rebuild`): that needs private attributes and the schema regenerated
+    by hand, and its error is pydantic's, with no list of what is supported.
+  - **The seam test is over the wire** (`test_mcp_end_to_end_acl_scoped`), for
+    the refusal and for the closed schema: a unit test calls `call_tool` and
+    `list_tools` itself and would stay green if the SDK stopped routing
+    through them.
+  - **A tool missing from the published list is refused as unknown**, not
+    passed on unchecked: with no schema there is nothing to hold the call to.
+    It cannot happen today (both read the same registry); it is what keeps a
+    later `list_tools` that hides a tool from leaving it callable.
+  - **Top-level names only.** Inside an object-valued argument the SDK would
+    still drop an unknown key. No tool takes one, and
+    `test_no_tool_takes_an_object_as_an_argument` fails when one does.
+  - **At most ten unknown names are spelled out** (`MAX_NAMED`), then a
+    count. The caller chooses how many it sends; 100,000 of them took 1.3 s
+    of `difflib` on the event loop and 5.5 MB of answer. `/v1/search`'s
+    filter keys get the same cap.
+  - **A declared argument's *value* is a different matter (#510, open).** The
+    SDK parses a string argument as JSON first, so `subject="null"` arrives
+    as no filter at all, and `has_attachment` and `smart` are still lax where
+    `from_me` is strict (#493).
+  - The wording is `localmail.unknown_names.unknown_names_error`, shared with
+    `/v1/search`'s filter keys (#364).
+  - **`api_minor` was not bumped**: it is read over HTTP, and no `/v1` answer
+    changed. An MCP client can read `additionalProperties` instead.
+  - kastellan calls `/v1` only, never `/mcp` (its source was searched,
+    2027-01-02).
+- **Wiring**: `StrictFastMCP(token_verifier=…, auth=AuthSettings(issuer_url,
   resource_server_url, required_scopes=[]), stateless_http=True,
   json_response=True, streamable_http_path="/")`, mounted at `/mcp` in
   `create_app` (gated by `enable_mcp`; `_try_build_mcp`'s `ImportError` branch

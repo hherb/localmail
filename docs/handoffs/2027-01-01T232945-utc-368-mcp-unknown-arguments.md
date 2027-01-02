@@ -3,7 +3,7 @@
 > **Status as of 2027-01-02 (session 118: the DGX's stored Message-Ids are
 > repaired; the MCP tools refuse unknown arguments).** `main` is **`4df685f`**
 > (#508 merged). **PR #509** (`fix/368-mcp-unknown-arguments`) is open, with this
-> handoff: code `493e7c4`, no migration.
+> handoff: code `493e7c4` and `80dd6ae` (the review round), no migration.
 >
 > **The DGX runs `4df685f`** (`api_minor` 11, migration `0042`), restarted
 > 2027-01-02 10:23 AEDT. **It has three accounts since 1 January 22:34**:
@@ -12,7 +12,7 @@
 > reachable from the DGX); it was last reported on `2906c47` (`api_minor` 10,
 > migration 0040).
 >
-> **Open issues: 23** (#504 closed by #508). Merging #509 closes #368.
+> **Open issues: 24** (#504 closed by #508; #510 filed). Merging #509 closes #368.
 > **Open Dependabot alerts: 3** (#71, #243, #245), each left open for a
 > reason recorded in `docs/dev/search.md`, "The December 2026 round".
 >
@@ -43,10 +43,21 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
 - `mcp/strict_tools.py` overrides two public SDK methods (SDK 1.30.0 has no option
   for it, and the issue's workaround needs private attributes). The wording is
   shared with `/v1/search` in the new `unknown_names.py`.
-- **Tests (DGX):** 5,806 passed, 2 skipped, and one test added after that run
-  passes; mypy no issues in 186 files. Nine mutations: eight caught, the ninth led
-  to the added test, which catches it. The GUI is untouched and was not run. No
-  second reviewer has read the diff.
+- `80dd6ae`, the review round (four review agents; no defect found in the refusal):
+  - A tool missing from the published list is refused as unknown, not passed on
+    unchecked. Not reachable today.
+  - A refusal names at most ten unknown names and counts the rest (`MAX_NAMED`);
+    `/v1/search`'s filter keys share the cap.
+  - Tests added: the closed schema over the wire; every tool called with every
+    argument it publishes; another tool's argument is refused; no tool takes an
+    object-valued argument (inside one the SDK would still drop a key).
+  - Five wording corrections in the docs and comments.
+- **#510 filed, open**: the SDK rewrites a declared argument's *value*.
+  `subject="null"` arrives as no filter, and `has_attachment` and `smart` are lax
+  where `from_me` is strict. It predates #509 and needs a design decision.
+- **Tests (DGX):** 5,816 passed, 2 skipped (10 shards, 0:54 at load 5); mypy no
+  issues in 186 files. Ten mutations: nine caught, one led to an added test that
+  catches it. The GUI is untouched and was not run.
 
 ### #508 merged (`4df685f`) and the DGX repaired
 
@@ -182,6 +193,9 @@ is **strictly read-only w.r.t. IMAP**. The database is canonical for accounts.
   renumbering bug #481 fixed did not strike there.
 
 ### 4. **Other candidates**
+- **#510** (from #509's review): over MCP the SDK rewrites a declared argument's
+  value, so `subject="null"` is no filter. Needs your decision between plain `str`
+  parameters and a refusal in `StrictFastMCP.call_tool`; both are in the issue.
 - **From session 118, none filed:**
   - **The poll worker tries again about every 63 s while Gmail answers
     `OVERQUOTA`**: 79 crashed passes for `hherb-dmc` between 03:36 and 10:05 on
@@ -575,7 +589,7 @@ PY
 uptime; pgrep -fl pytest
 
 # Suites.
-unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,806 passed, 2 skipped (session 118, on #509, in 8 shards, 0:59 at load 9); 3:55 in one process (session 110); Mac 4784 (session 102)
+unset VIRTUAL_ENV && uv run pytest -q              # DGX: 5,816 passed, 2 skipped (session 118, on #509, in 10 shards, 0:54 at load 5); 3:55 in one process (session 110); Mac 4784 (session 102)
 # Faster (0:41 on the DGX with 12, on #499, 1:55 with the GUI tests beside it; 0:46 with 8 on #494 at load 1.5, 1:17 to 1:36 at load 2.5 to 6):
 # split tests/test_*.py into 12 lists and run 12 pytest processes at once, each
 # with its OWN database in LOCALMAIL_TEST_DSN (create database

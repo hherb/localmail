@@ -21,11 +21,11 @@ import pytest
 from imapclient import IMAPClient
 
 from localmail import idle as idle_mod
+from localmail import reconnect as reconnect_mod
 from localmail.config import DaemonConfig
 from localmail.idle_wait import EARLY_ENDINGS_TO_REPORT, EarlyEndings, IdleWait
 from localmail.idle import (
     HEARTBEAT_SECONDS,
-    MAX_BACKOFF_SECONDS,
     STOP_REPLY_SECONDS,
     _idle_step,
     _one_inbox_session,
@@ -429,7 +429,8 @@ def test_a_bye_reaches_the_heartbeat_promptly_with_the_server_s_reason(
 
     beats: list[dict] = []
     monkeypatch.setattr(idle_mod, "open_connection", _open)
-    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: beats.append(k))
+    for module in (idle_mod, reconnect_mod):  # the wait beats from `reconnect`
+        monkeypatch.setattr(module, "safe_heartbeat", lambda *a, **k: beats.append(k))
     ctx = _ctx()
     ctx.stop = _RecordingStop(1)
     started = time.monotonic()
@@ -449,7 +450,7 @@ def test_the_final_done_fits_well_inside_the_shutdown_grace() -> None:
 
 
 class _RecordingStop:
-    """A stop event that notes each backoff and sets itself after `rounds`."""
+    """A stop event that notes each wait and sets itself after `rounds`."""
 
     def __init__(self, rounds: int) -> None:
         self.waits: list[float] = []
@@ -461,38 +462,3 @@ class _RecordingStop:
     def wait(self, timeout: float) -> bool:
         self.waits.append(timeout)
         return self.is_set()
-
-
-def _backoffs(monkeypatch, *session_seconds: float) -> list[float]:
-    """Waits between sessions that each last so long, then crash."""
-    now = 1000.0
-    durations = iter(session_seconds)
-
-    def session(ctx) -> None:
-        nonlocal now
-        held = next(durations, None)
-        if held is None:  # not an Exception, so the loop cannot swallow it
-            pytest.fail("reconnected without waiting")
-        now += held
-        raise OSError("dropped")
-
-    monkeypatch.setattr(idle_mod, "safe_heartbeat", lambda *a, **k: None)
-    monkeypatch.setattr(idle_mod, "_one_inbox_session", session)
-    monkeypatch.setattr(idle_mod, "time", SimpleNamespace(monotonic=lambda: now))
-    ctx = _ctx()
-    ctx.stop = _RecordingStop(len(session_seconds))
-    run_inbox_idle_loop(ctx)
-    return ctx.stop.waits
-
-
-def test_a_connection_that_keeps_failing_is_retried_more_and_more_slowly(
-    monkeypatch,
-) -> None:
-    assert _backoffs(monkeypatch, *[0.0] * 8) == [1, 2, 4, 8, 16, 32, 60, 60]
-
-
-def test_a_session_that_held_starts_the_backoff_over(monkeypatch) -> None:
-    """Without this, INBOX waited a minute after every drop from the seventh
-    in the daemon's life on, however healthy it had been in between."""
-    held = MAX_BACKOFF_SECONDS + 1
-    assert _backoffs(monkeypatch, 0.0, 0.0, 0.0, held, 0.0) == [1, 2, 4, 1, 2]

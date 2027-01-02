@@ -11,6 +11,12 @@ from typing import Any
 
 from .heartbeat import safe_heartbeat
 from .imap_client import open_connection
+from .reconnect import (
+    ReconnectBackoff,
+    is_over_quota,
+    report_failure,
+    wait_reconnecting,
+)
 from .sync import folders_to_sync, sync_mailbox, upsert_mailbox
 from .worker import WorkerContext
 
@@ -24,21 +30,23 @@ HEARTBEAT_SECONDS = 30
 
 
 def run_poll_loop(ctx: WorkerContext) -> None:
-    """Long-running loop: every `poll_seconds`, sync every non-INBOX folder."""
-    backoff = 1.0
+    """Long-running loop: every `poll_seconds`, sync every non-INBOX folder.
+
+    A pass that fails is tried again after a backoff (`reconnect`), a much
+    longer one when the server says the account is over its quota."""
+    backoff = ReconnectBackoff()
     while not ctx.stop.is_set():
         try:
             _one_poll_pass(ctx)
-            backoff = 1.0
         except Exception as exc:
-            log.exception("poll pass crashed for %s", ctx.account.name)
-            safe_heartbeat(ctx.pool, worker_kind="poll",
-                           account_id=ctx.account_id, state="reconnecting",
-                           last_error_msg=str(exc))
-            if ctx.stop.wait(backoff):
+            wait_s, backoff = backoff.after_failure(over_quota=is_over_quota(exc))
+            report_failure(log, what="poll pass", account_name=ctx.account.name,
+                           exc=exc, wait_s=wait_s)
+            if wait_reconnecting(ctx, worker_kind="poll", seconds=wait_s,
+                                 error=str(exc), every_s=HEARTBEAT_SECONDS):
                 break
-            backoff = min(backoff * 2, 60.0)
             continue
+        backoff = ReconnectBackoff()
         if _wait_between_passes(ctx):
             break
 
